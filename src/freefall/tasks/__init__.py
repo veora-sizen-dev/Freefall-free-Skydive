@@ -8,6 +8,31 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+# The schema this build writes. A database carrying another one is refused by
+# name instead of failing on the first write, in the middle of a task.
+SCHEMA_VERSION = 1
+EXPECTED_COLUMNS = {
+    "tasks": {"id": "INTEGER", "title": "TEXT", "status": "TEXT", "created": "REAL", "updated": "REAL"},
+    "notes": {"id": "INTEGER", "task_id": "INTEGER", "text": "TEXT", "created": "REAL"},
+    "history": {
+        "id": "INTEGER",
+        "task_id": "INTEGER",
+        "session": "TEXT",
+        "kind": "TEXT",
+        "text": "TEXT",
+        "created": "REAL",
+    },
+}
+
+
+class TaskStoreError(sqlite3.Error):
+    """The task database is not one this build can read.
+
+    A subclass of sqlite3.Error: a caller that already catches sqlite3.Error
+    still reports it, and gets the file name and the way out in the message.
+    """
+
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS tasks (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -33,6 +58,62 @@ CREATE TABLE IF NOT EXISTS history (
 """
 
 
+def _connect(path: str | Path) -> sqlite3.Connection:
+    """Open the database, or say which file could not be opened and what to do."""
+    try:
+        return sqlite3.connect(str(path))
+    except sqlite3.Error as exc:
+        raise TaskStoreError(
+            f"the task database at {path} cannot be opened ({exc}). "
+            "Move it aside (rename it) and start Freefall again to make a new one."
+        ) from exc
+
+
+def _check_schema(db: sqlite3.Connection, path: str | Path) -> None:
+    """Refuse a task database this build did not write, before anything writes to it.
+
+    A database from another build has the same file name and different columns.
+    `CREATE TABLE IF NOT EXISTS` accepts it, so without this the first write
+    fails in the middle of a task with `no such column: status`, naming no file.
+    A database from a newer build is refused too: this build cannot write rows
+    that build reads.
+    """
+    try:
+        version = db.execute("PRAGMA user_version").fetchone()[0]
+        tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+        if tables and not tables & set(EXPECTED_COLUMNS):
+            raise TaskStoreError(
+                f"the file at {path} is not a Freefall task database (it holds {', '.join(sorted(tables))}). "
+                "Move it aside (rename it) and start Freefall again to make a new one."
+            )
+        for table, wanted in EXPECTED_COLUMNS.items():
+            if table not in tables:
+                continue  # a new database: the schema below creates it
+            have = {row[1]: (row[2] or "").upper() for row in db.execute(f"PRAGMA table_info({table})")}
+            missing = [f"{name} {kind}" for name, kind in wanted.items() if have.get(name) != kind]
+            if missing:
+                raise TaskStoreError(
+                    f"the task database at {path} was written by another version of Freefall "
+                    f"(table {table} has no {', '.join(missing)}). "
+                    "Move it aside (rename it) and start Freefall again to make a new one."
+                )
+        if version > SCHEMA_VERSION:
+            raise TaskStoreError(
+                f"the task database at {path} was written by a newer version of Freefall "
+                f"(schema {version}, this build writes {SCHEMA_VERSION}). Update Freefall, or move "
+                "the file aside (rename it) to start a new task history."
+            )
+        if version < SCHEMA_VERSION:
+            db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+    except sqlite3.Error as exc:
+        if isinstance(exc, TaskStoreError):
+            raise
+        raise TaskStoreError(
+            f"the task database at {path} cannot be opened as a database ({exc}). "
+            "Move it aside (rename it) and start Freefall again to make a new one."
+        ) from exc
+
+
 @dataclass
 class Task:
     id: int
@@ -52,7 +133,8 @@ class TaskStore:
         if not in_memory:
             # Private like the brain's control socket, which shares this folder.
             Path(path).parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        self.db = sqlite3.connect(str(path))
+        self.db = _connect(path)
+        _check_schema(self.db, path)
         self.db.executescript(SCHEMA)
         self.session = session
         self.next_id = next_id
