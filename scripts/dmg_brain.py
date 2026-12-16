@@ -674,6 +674,11 @@ def sign(app: Path, identity: str | None, work: Path) -> None:
             stderr=subprocess.DEVNULL,
         )
     subprocess.run(codesign_args(identity, ents) + [str(p) for p in exes], check=True, stderr=subprocess.DEVNULL)
+    # Helpers next to the app's executable (freefall-apple-speech), before the app.
+    macos = app / "Contents/MacOS"
+    helpers = [p for p in sorted(macos.iterdir()) if p.name != "Freefall" and is_macho(p)] if macos.is_dir() else []
+    if helpers:
+        subprocess.run(codesign_args(identity) + [str(p) for p in helpers], check=True, stderr=subprocess.DEVNULL)
     app_ents = ROOT / "app/Resources/Freefall.entitlements"
     subprocess.run(codesign_args(identity, app_ents) + [str(app)], check=True, stderr=subprocess.DEVNULL)
     subprocess.run(["codesign", "--verify", "--strict", "--deep", str(app)], check=True)

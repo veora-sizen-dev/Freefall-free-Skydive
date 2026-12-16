@@ -49,10 +49,11 @@ sign() {
   if [ -n "$SIGN_KC" ]; then codesign --keychain "$SIGN_KC" "$@"; else codesign "$@"; fi
 }
 
-echo "==> swift build -c $CONFIG (FreefallApp, FixtureApp, freefall-client)"
+echo "==> swift build -c $CONFIG (FreefallApp, FixtureApp, freefall-client, freefall-apple-speech)"
 swift build -c "$CONFIG" --product FreefallApp
 swift build -c "$CONFIG" --product FixtureApp
 swift build -c "$CONFIG" --product freefall-client
+swift build -c "$CONFIG" --product freefall-apple-speech
 BIN="$(swift build -c "$CONFIG" --show-bin-path)"
 
 make_app() {
@@ -66,6 +67,17 @@ make_app() {
     cp "$icon" "$app/Contents/Resources/$(basename "$icon")"
   fi
   printf 'APPL????' > "$app/Contents/PkgInfo"
+  if [ "$name" = Freefall ]; then
+    # Apple's on-device speech-to-text, run by the bundled brain for stt = "apple"
+    # (src/freefall/audio/apple_speech.py). Nested code is signed before the app.
+    helper="$app/Contents/MacOS/freefall-apple-speech"
+    cp "$BIN/freefall-apple-speech" "$helper"
+    if [ -n "$SIGN_ID" ]; then
+      sign --force --options runtime "$TIMESTAMP" --sign "$SIGN_ID" "$helper"
+    else
+      codesign --force --options runtime --sign - "$helper"
+    fi
+  fi
   if [ -n "$SIGN_ID" ]; then
     sign --force --options runtime "$TIMESTAMP" --entitlements "$ents" --sign "$SIGN_ID" "$app"
   else

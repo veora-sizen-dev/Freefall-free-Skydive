@@ -45,6 +45,7 @@ let package = Package(
         .executable(name: "FreefallApp", targets: ["FreefallApp"]),
         .executable(name: "freefall-client", targets: ["freefall-client"]),
         .executable(name: "FixtureApp", targets: ["FixtureApp"]),
+        .executable(name: "freefall-apple-speech", targets: ["FreefallAppleSpeech"]),
     ],
     targets: [
         // Pure Foundation: protocol, parser, mapping, event planning, kill switch.
@@ -73,10 +74,17 @@ let package = Package(
         ),
         .executableTarget(name: "freefall-client", dependencies: ["FreefallCore", "FreefallClient"], swiftSettings: v5),
         .executableTarget(name: "FixtureApp", swiftSettings: v5),
+        // Apple's on-device speech-to-text for the brain (`stt = "apple"`, macOS 26+).
+        .executableTarget(
+            name: "FreefallAppleSpeech", swiftSettings: v5,
+            linkerSettings: [.linkedFramework("Speech"), .linkedFramework("AVFoundation")]),
         .testTarget(name: "FreefallAppTests", dependencies: ["FreefallApp"], swiftSettings: testSwift, linkerSettings: testLink),
         .testTarget(name: "FreefallCoreTests", dependencies: ["FreefallCore"], swiftSettings: testSwift, linkerSettings: testLink),
         .testTarget(
             name: "FreefallClientTests", dependencies: ["FreefallCore", "FreefallClient"],
+            swiftSettings: testSwift, linkerSettings: testLink),
+        .testTarget(
+            name: "AppleSpeechTests", dependencies: ["FreefallAppleSpeech"],
             swiftSettings: testSwift, linkerSettings: testLink),
     ]
 )

@@ -368,8 +368,11 @@ Speech-to-text (`--stt`) for push to talk: `openai:gpt-4o-mini-transcribe` by de
 | `canary:180m-flash` | 580 MB | English, French, German or Spanish, selected with `stt_language` or your system preference |
 | `whisper:small` | 250 MB | 99 languages, weaker on single words |
 | `whisper:turbo` | 1.1 GB | 99 languages, slow on Intel Macs |
+| `apple` | per language, from Apple | Apple's on-device recognizer (SpeechAnalyzer), macOS 26 or later |
 
 In the app, download and pick one in Settings > Voice. From the command line: `freefall speech-model install parakeet:v3`, then `freefall serve --stt parakeet:v3`. The speech engine (ONNX Runtime, about 121 MB) comes with Freefall.dmg; a source install adds it when its Python is 3.12 or 3.13 (`make app`, or `pip install -e '.[local-stt]'`). Nothing installs Python packages later: Settings > Voice only downloads the model. While a model here is in use, your voice stays on this Mac and Live mode stays off. Files come from Hugging Face, pinned to a revision and checked by SHA-256; a copy already downloaded by Handy is reused. After that, transcription is offline. Parakeet and Canary are by NVIDIA (CC BY 4.0), Whisper by OpenAI; the ONNX files are by istupakov and onnx-community.
+
+`apple` uses the recognizer built into macOS 26 and later through a small helper, `freefall-apple-speech`, that ships inside Freefall.app (a source install builds it with `make app`). The audio goes to the helper's input and is never written to disk. macOS downloads each language once from Apple: `freefall speech-model install apple --stt-language de` (without `--stt-language`, your Mac's language), then `freefall serve --stt apple --stt-language de`, or `stt = "apple"` in `~/.config/freefall/config.toml` for the app (Settings > Voice does not list it yet). `freefall doctor --stt apple` shows the language it picked and whether it is downloaded. macOS manages these languages, so `speech-model remove apple` leaves them in place.
 
 To remove a downloaded model, run `freefall speech-model remove <model>`, for example `freefall speech-model remove parakeet:v3`. If Windows says a file is in use, close the program using the model and retry. The command prints `missing` once the model folder is gone.
 

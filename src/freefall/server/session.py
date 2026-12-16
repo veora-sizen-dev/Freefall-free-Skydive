@@ -17,6 +17,7 @@ from PIL import Image
 
 from .. import draw, instant
 from ..app_notes import AppNotes
+from ..audio.apple_speech import is_apple
 from ..audio.local_speech import LocalSpeechError, is_local
 from ..audio.early import EarlyTranscriber, early_enabled
 from ..audio.stt import AudioTooLong, MissingSTTKey, SpeechOff, make_stt, voice_stays_local
@@ -129,7 +130,7 @@ def _transcription_error(spec: str, exc: Exception) -> str:
 
     from ..audio.voice import stt_failure_reason
 
-    if is_local(spec):
+    if is_local(spec) or is_apple(spec):
         return "On-device speech failed. Try typing."
     # Local Whisper wraps transport errors with the server address.
     if isinstance(exc.__cause__, httpx.TransportError):

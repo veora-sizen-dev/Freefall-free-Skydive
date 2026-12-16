@@ -10,6 +10,7 @@
                           only when DeepSeek is the model, see cli.serve_notes)
   parakeet:v3, canary:180m-flash, whisper:small, whisper:turbo
                           a speech model on this computer, no key (audio/local_speech.py)
+  apple                   Apple's on-device recognizer, macOS 26 or later, no key (audio/apple_speech.py)
   fake:<text>             returns fixed text (tests)
 
 `stt_language` (config, `--stt-language`) is an ISO 639-1 code such as "es"
@@ -32,6 +33,7 @@ import httpx
 
 from ..config import Config, split_spec
 from ..providers._http import _safe_error_text, client
+from .apple_speech import AppleTranscription, is_apple
 from .local_speech import LocalSpeechError, LocalTranscription, is_local
 
 LOCAL_VENDOR = "whisper-local"
@@ -410,10 +412,10 @@ class FakeSTT:
 
 
 def voice_stays_local(config: Config) -> bool:
-    """True when speech-to-text is the loopback Whisper server or a speech
-    model the brain runs itself ("Voice stays on this Mac"). Live mode, which
-    streams the mic to its model, is refused then."""
-    return split_spec(config.stt)[0] == LOCAL_VENDOR or is_local(config.stt)
+    """True when speech-to-text is the loopback Whisper server, a speech
+    model the brain runs itself or Apple's recognizer ("Voice stays on this
+    Mac"). Live mode, which streams the mic to its model, is refused then."""
+    return split_spec(config.stt)[0] == LOCAL_VENDOR or is_local(config.stt) or is_apple(config.stt)
 
 
 def make_stt(spec: str, config: Config) -> STT:
@@ -431,6 +433,10 @@ def make_stt(spec: str, config: Config) -> STT:
         return DeepSeekTranscription(config.api_key("deepseek"), config.base_url("deepseek"))
     if is_local(spec):
         return LocalTranscription(spec, normalize_language(language))
+    if is_apple(spec):
+        if model:
+            raise ValueError(f"unknown STT {spec!r}: Apple's recognizer is just apple")
+        return AppleTranscription(normalize_language(language))
     if vendor == "gemini":
         return GeminiTranscription(model, config.api_key("gemini"), config.base_url("gemini"), language)
     raise ValueError(f"unknown STT {spec!r}")

@@ -78,6 +78,7 @@ def _key_vendor(spec: str) -> str | None:
         "parakeet",
         "canary",
         "whisper",
+        "apple",
     }:
         return None
     if vendor == "structured":
@@ -517,7 +518,7 @@ LOCAL_STT_START = (
 
 def voice_check(cfg: Config, probe=None) -> tuple[str, str | None]:
     """(status line, fix or None) for speech-to-text. Sends no audio."""
-    from .audio import local_speech
+    from .audio import apple_speech, local_speech
     from .audio.stt import LOCAL_VENDOR, language_name, probe_local
 
     vendor, _ = split_spec(cfg.stt)
@@ -531,6 +532,11 @@ def voice_check(cfg: Config, probe=None) -> tuple[str, str | None]:
             "or Settings > Voice, or set stt to choose a hosted one)",
             None,
         )
+    if apple_speech.is_apple(cfg.stt):
+        # Asks the helper which language it would use and whether macOS has it; sends no audio.
+        locale, issue = apple_speech.status(cfg.stt_language)
+        name = f"{cfg.stt} ({locale})" if locale else cfg.stt
+        return f"{name}, audio stays on this Mac: {'ready' if issue is None else 'not ready'}{lang}", issue
     if local_speech.is_local(cfg.stt):
         # Built-in on-device model: check the runtime and the weights, nothing is sent.
         issue = local_speech.problem(cfg.stt)
@@ -1059,9 +1065,12 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
 def cmd_run(args) -> int:
     cfg = _config_from_args(args)
     if args.voice or args.voice_file:
-        from .audio import local_speech
+        from .audio import apple_speech, local_speech
 
         if local_speech.is_local(cfg.stt) and (why := local_speech.problem(cfg.stt)):
+            print(f"error: {why}", file=sys.stderr)
+            return 2
+        if apple_speech.is_apple(cfg.stt) and (why := apple_speech.status(cfg.stt_language)[1]):
             print(f"error: {why}", file=sys.stderr)
             return 2
     if args.live:
@@ -1295,7 +1304,7 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--voice-file", help="use a 16-bit WAV file as the microphone")
     r.add_argument(
         "--stt",
-        help="speech-to-text spec, e.g. openai:gpt-4o-mini-transcribe, deepseek:asr, or parakeet:v3 or "
+        help="speech-to-text spec, e.g. openai:gpt-4o-mini-transcribe, deepseek:asr, or parakeet:v3, apple or "
         "whisper-local to keep the audio on this Mac (setup: the README section Voice that stays on your Mac)",
     )
     r.add_argument("--stt-language", metavar="CODE", help=STT_LANGUAGE_HELP)
@@ -1377,7 +1386,11 @@ def build_parser() -> argparse.ArgumentParser:
         "model",
         nargs="?",
         default="parakeet:v3",
-        choices=["parakeet:v3", "canary:180m-flash", "whisper:small", "whisper:turbo"],
+        choices=["parakeet:v3", "canary:180m-flash", "whisper:small", "whisper:turbo", "apple"],
+    )
+    speech.add_argument("--config", help="TOML config path")
+    speech.add_argument(
+        "--stt-language", metavar="CODE", help="apple only: the language to download (default: the Mac's)"
     )
     speech.set_defaults(func=cmd_speech_model)
     mcp = sub.add_parser("mcp", help="expose local brain tools over stdio or HTTP")
@@ -1547,6 +1560,8 @@ def serve_notes(cfg: Config) -> list[str]:
             )
         except LocalURLError as exc:
             notes.append(f"speech-to-text {cfg.stt} is refused: {exc}")
+    if split_spec(cfg.stt)[0] == "apple":
+        notes.append(f"speech-to-text {cfg.stt} runs on this Mac (Apple's recognizer)")
     if cfg.stt_language:
         notes.append(f"spoken language: {language_name(cfg.stt_language)} ({cfg.stt_language})")
     return notes
@@ -1601,12 +1616,14 @@ def cmd_serve(args):
         print(f"note: {note}", flush=True)
     if os.environ.get("FREEFALL_EXIT_WITH_APP") == "1":
         exit_with_app()
-    from .audio import local_speech
+    from .audio import apple_speech, local_speech
 
     if local_speech.is_local(cfg.stt):
         if why := local_speech.problem(cfg.stt):
             print(f"note: push to talk will not work yet. {why}", flush=True)
         local_speech.preload(cfg.stt)
+    if apple_speech.is_apple(cfg.stt) and (why := apple_speech.status(cfg.stt_language)[1]):
+        print(f"note: push to talk will not work yet. {why}", flush=True)
     if cfg.pointer and cfg.pointer.strip().lower() not in ("off", "none"):
         from .point import PointerError, pointer_url
 
@@ -1649,8 +1666,10 @@ def cmd_speech_model(args):
     import signal
     import threading
 
-    from .audio import local_speech
+    from .audio import apple_speech, local_speech
 
+    if args.model == apple_speech.VENDOR:
+        return _speech_model_apple(args)
     if args.action == "remove":
         try:
             local_speech.remove(args.model)
@@ -1688,6 +1707,31 @@ def cmd_speech_model(args):
         if not runtime:
             raise local_speech.LocalSpeechError(local_speech.NO_RUNTIME)
         local_speech.install(args.model, progress)
+    except local_speech.LocalSpeechError as exc:
+        print(f"error {exc}", flush=True)
+        return 1
+    print("ready", flush=True)
+    return 0
+
+
+def _speech_model_apple(args) -> int:
+    """`speech-model install apple`: macOS downloads the language from Apple
+    (the one in stt_language, else the Mac's). Same "ready" and "error <why>"
+    lines as the other models. Removing is left to macOS."""
+    from .audio import apple_speech, local_speech
+
+    if args.action == "remove":
+        print("error macOS manages Apple's speech languages; Freefall does not remove them", flush=True)
+        return 1
+    language = _config_from_args(args).stt_language
+    if args.action == "status":
+        locale, why = apple_speech.status(language)
+        print(f"apple {locale or '-'} {'missing' if why else 'ready'}", flush=True)
+        if why:
+            print(why, file=sys.stderr)
+        return 0
+    try:
+        apple_speech.install(language)
     except local_speech.LocalSpeechError as exc:
         print(f"error {exc}", flush=True)
         return 1
