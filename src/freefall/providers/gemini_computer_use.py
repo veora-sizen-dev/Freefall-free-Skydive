@@ -489,7 +489,12 @@ class GeminiComputerUseProvider:
 
             try:
                 async for event in sse_json(
-                    url, headers=headers, payload=payload, timing=self.timing, base_url=self.base_url
+                    url,
+                    headers=headers,
+                    payload=payload,
+                    timing=self.timing,
+                    base_url=self.base_url,
+                    provider=self.name,
                 ):
                     if "error" in event:
                         status = event["error"].get("status") or event["error"].get("code") or "unknown"

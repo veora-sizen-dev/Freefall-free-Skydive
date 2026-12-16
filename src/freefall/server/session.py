@@ -182,6 +182,10 @@ def failure_message(result) -> str:
             text = f"Model call failed ({model})" + (f": {reason}" if reason else "")
         else:
             text = "Task failed" + (f": {reason}" if reason else "")
+        if getattr(result, "retryable", None) is True:
+            # The adapter classified it: nothing the user did was wrong, and
+            # the same request can work in a moment.
+            text += ". This can be retried"
     elif result.status == "max_turns":
         unit = "turn" if result.turns == 1 else "turns"
         text = f"Stopped after {result.turns} {unit} without finishing"

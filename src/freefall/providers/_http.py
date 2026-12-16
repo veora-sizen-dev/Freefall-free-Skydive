@@ -53,6 +53,30 @@ async def aclose_all() -> None:
         await _clients.pop(key)[1].aclose()
 
 
+# A status the same request may pass on: the server asked to slow down, or
+# is briefly broken. Every other 4xx is the request itself (a bad key, a model
+# that does not exist) and repeating it only wastes the user's time.
+RETRYABLE_STATUS = frozenset({408, 409, 425, 429})
+# httpx errors a retry cannot fix: the URL or the protocol use is ours to fix.
+PERMANENT_TRANSPORT = (httpx.InvalidURL, httpx.UnsupportedProtocol, httpx.LocalProtocolError, httpx.TooManyRedirects)
+
+
+def _retryable_status(status: int) -> bool:
+    return status in RETRYABLE_STATUS or status >= 500
+
+
+def _transport_error(url: str, exc: httpx.HTTPError, provider: str) -> ProviderError:
+    """A refused connection, a timeout, or a connection that died mid-stream,
+    as a named error: which host, what happened, and that trying again can
+    help."""
+    reason = redact_provider_text(f"{type(exc).__name__}: {exc}")[:200]
+    return ProviderError(
+        f"{httpx.URL(url).host} could not be reached ({reason})",
+        provider=provider,
+        retryable=not isinstance(exc, PERMANENT_TRANSPORT),
+    )
+
+
 def _safe_error_text(body: bytes, limit: int = 400) -> str:
     """Error message only, with credentials scrubbed. Drops account ids and
     other echoed fields; keeps the error code when the body has one."""
@@ -98,44 +122,79 @@ async def sse_json(
     payload: dict[str, Any],
     timing: StreamTiming | None = None,
     base_url: str = "",
+    provider: str = "",
 ) -> AsyncIterator[dict[str, Any]]:
-    """POST `payload` and yield each SSE `data:` JSON object as it arrives."""
+    """POST `payload` and yield each SSE `data:` JSON object as it arrives.
+
+    Every failure leaves here as a `ProviderError` naming `provider` and saying
+    whether a retry can help: a refused connection or a timeout that died
+    mid-stream is wrapped, and a 429 or a 5xx is retryable while the other 4xx
+    are the request itself."""
     c = client(base_url or _origin(url))
-    async with c.stream("POST", url, headers=headers, json=payload) as resp:
-        if timing:
-            timing.mark_headers()
-        if resp.status_code >= 400:
-            body = await resp.aread()
-            raise ProviderError(f"HTTP {resp.status_code} from {httpx.URL(url).host}: {_safe_error_text(body)}")
-        pending: list[str] = []
-        async for data in _sse_data(resp):
-            if data is None:
-                if not pending:
-                    continue
-                raw = "\n".join(pending)
-                pending.clear()
-            elif pending:
-                pending.append(data)
-                continue
-            else:
-                # Some compatible servers omit separators between complete objects.
-                raw = data
-            try:
-                event = json.loads(raw)
-            except json.JSONDecodeError as exc:
-                # Only an incomplete first line can continue after a newline.
-                if data is not None and exc.pos == len(raw):
+    host = httpx.URL(url).host
+    try:
+        async with c.stream("POST", url, headers=headers, json=payload) as resp:
+            if timing:
+                timing.mark_headers()
+            if resp.status_code >= 400:
+                body = await resp.aread()
+                raise ProviderError(
+                    f"HTTP {resp.status_code} from {host}: {_safe_error_text(body)}",
+                    provider=provider,
+                    retryable=_retryable_status(resp.status_code),
+                )
+            pending: list[str] = []
+            async for data in _sse_data(resp):
+                if data is None:
+                    if not pending:
+                        continue
+                    raw = "\n".join(pending)
+                    pending.clear()
+                elif pending:
                     pending.append(data)
-                continue
-            if isinstance(event, dict):
-                yield event
+                    continue
+                else:
+                    # Some compatible servers omit separators between complete objects.
+                    raw = data
+                try:
+                    event = json.loads(raw)
+                except json.JSONDecodeError as exc:
+                    # Only an incomplete first line can continue after a newline.
+                    if data is not None and exc.pos == len(raw):
+                        pending.append(data)
+                    continue
+                if isinstance(event, dict):
+                    yield event
+    except httpx.HTTPError as exc:
+        raise _transport_error(url, exc, provider) from None
 
 
 async def post_json(
-    url: str, *, headers: dict[str, str], payload: dict[str, Any], base_url: str = "", timeout: float | None = None
+    url: str,
+    *,
+    headers: dict[str, str],
+    payload: dict[str, Any],
+    base_url: str = "",
+    timeout: float | None = None,
+    provider: str = "",
 ) -> dict[str, Any]:
     c = client(base_url or _origin(url))
-    resp = await c.post(url, headers=headers, json=payload, timeout=timeout or DEFAULT_TIMEOUT)
+    try:
+        resp = await c.post(url, headers=headers, json=payload, timeout=timeout or DEFAULT_TIMEOUT)
+    except httpx.HTTPError as exc:
+        raise _transport_error(url, exc, provider) from None
     if resp.status_code >= 400:
-        raise ProviderError(f"HTTP {resp.status_code} from {httpx.URL(url).host}: {_safe_error_text(resp.content)}")
-    return resp.json()
+        raise ProviderError(
+            f"HTTP {resp.status_code} from {httpx.URL(url).host}: {_safe_error_text(resp.content)}",
+            provider=provider,
+            retryable=_retryable_status(resp.status_code),
+        )
+    try:
+        return resp.json()
+    except ValueError:
+        # The answer is not JSON: repeating the same request will not fix it.
+        raise ProviderError(
+            f"{httpx.URL(url).host} answered with something that is not JSON",
+            provider=provider,
+            retryable=False,
+        ) from None

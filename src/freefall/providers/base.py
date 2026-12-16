@@ -59,12 +59,20 @@ class Delta(str):
 class ProviderError(RuntimeError):
     """Raised for HTTP or protocol errors. The message is scrubbed of
     configured keys and token shapes (`freefall.redact`) as a backstop;
-    adapters should still never put a key in it."""
+    adapters should still never put a key in it.
 
-    def __init__(self, *args: object) -> None:
+    `provider` names the backend ("openai:gpt-6.1-terra") and `retryable` says
+    whether planning the turn again can help: True for a failure that may pass
+    on its own (a refused connection, a timeout, 429, 5xx), False for one that
+    will not (a bad key, a bad request, an answer that cannot be read), None
+    when the adapter does not know."""
+
+    def __init__(self, *args: object, provider: str = "", retryable: bool | None = None) -> None:
         from ..redact import redact
 
         super().__init__(*(redact(a) if isinstance(a, str) else a for a in args))
+        self.provider = provider
+        self.retryable = retryable
 
 
 def unreadable_reply(exc: BaseException) -> bool:

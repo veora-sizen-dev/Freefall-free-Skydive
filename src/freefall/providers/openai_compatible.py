@@ -100,6 +100,7 @@ class OpenAICompatibleProvider:
             payload=self.payload(messages, images, max_tokens),
             timing=self.timing,
             base_url=self.base_url,
+            provider=self.name,
         ):
             if "error" in ev:
                 err = ev["error"]
