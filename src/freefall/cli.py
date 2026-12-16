@@ -717,6 +717,7 @@ def watch_user_input(brain, executor, loop):
 async def _run_async(args, cfg: Config) -> int:
     from .act.backend import make_input_backend
     from .act.executor import Executor
+    from .act.win_keyboard_focus import focused_brain
     from .brain import Brain, BrainConfig, Printer, timing_table
     from .capture.backends import make_backend
     from .capture.capturer import Capturer
@@ -805,7 +806,7 @@ async def _run_async(args, cfg: Config) -> int:
     from .act.ax import element_chain
     from .act.focus import make_front_app
 
-    brain = Brain(
+    brain = focused_brain(Brain)(
         provider=provider,
         decider=decider,
         ring=ring,
