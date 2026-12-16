@@ -7,6 +7,10 @@ use crate::protocol::Mode;
 /// Tag put on every input event the agent posts, so the monitor can tell agent
 /// input from the user's. Same value as the Python core and the Swift client.
 pub const EVENT_TAG: i64 = 0x05C7_D1FE;
+/// Tag on the events a client posts when its input monitor stops (lost hooks,
+/// a dead monitor thread): the arbiter stops everything with `MONITOR_LOST`.
+pub const MONITOR_LOST_TAG: i64 = 0x05C7_D1FF;
+pub const MONITOR_LOST: &str = "the input monitor stopped, so Esc twice could no longer be heard";
 
 #[derive(Debug, Clone, Default)]
 pub struct KillSwitch {
@@ -96,6 +100,10 @@ impl InputArbiter {
     pub fn observe(&mut self, e: UserEvent, agent_busy: bool) -> Decision {
         if e.tag == EVENT_TAG {
             return Decision::Ignore;
+        }
+        if e.tag == MONITOR_LOST_TAG {
+            self.kill.trigger(MONITOR_LOST);
+            return Decision::KillAll;
         }
         if let UserEventKind::KeyDown { escape: true } = e.kind {
             if self.kill.on_escape(e.t) {

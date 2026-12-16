@@ -15,7 +15,7 @@
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::time::Instant;
 
-use freefall_client_core::safety::{EVENT_TAG, UserEvent, UserEventKind};
+use freefall_client_core::safety::{EVENT_TAG, MONITOR_LOST_TAG, UserEvent, UserEventKind};
 
 /// XInput2 raw event types (XI2.h).
 pub const XI_RAW_KEY_PRESS: u16 = 13;
@@ -166,7 +166,10 @@ impl ChannelMonitor {
                 Err(TryRecvError::Disconnected) => {
                     if !self.dead {
                         self.dead = true;
-                        out.extend(stop_events(self.start.elapsed().as_secs_f64()));
+                        out.extend(stop_events(self.start.elapsed().as_secs_f64()).map(|e| UserEvent {
+                            tag: MONITOR_LOST_TAG,
+                            ..e
+                        }));
                     }
                     break;
                 }
@@ -253,11 +256,15 @@ mod tests {
         ));
         tx.send(shortcut_activated(STOP_SHORTCUT_ID).unwrap()).unwrap();
         assert!(kills(&m.drain(), &mut a), "the stop shortcut stops everything");
+        assert_eq!(a.kill.reason(), Some("Esc pressed twice"));
         assert_eq!(shortcut_activated("other"), None);
         drop(tx);
-        assert!(
-            kills(&m.drain(), &mut InputArbiter::new()),
-            "a dead monitor stops everything"
+        let mut dead = InputArbiter::new();
+        assert!(kills(&m.drain(), &mut dead), "a dead monitor stops everything");
+        assert_eq!(
+            dead.kill.reason(),
+            Some(freefall_client_core::safety::MONITOR_LOST),
+            "and says why"
         );
         assert!(m.drain().is_empty(), "reported once");
     }

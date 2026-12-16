@@ -9,7 +9,7 @@
 //! and counts as the user's, which is the safe side. Background mode posts
 //! window messages that never pass through these hooks.
 
-use freefall_client_core::safety::{UserEvent, UserEventKind};
+use freefall_client_core::safety::{MONITOR_LOST_TAG, UserEvent, UserEventKind};
 
 pub const WM_KEYDOWN: u32 = 0x0100;
 pub const WM_KEYUP: u32 = 0x0101;
@@ -47,11 +47,11 @@ pub fn pumped(get_message: i32) -> Pumped {
 }
 
 /// When the hook thread dies, Esc twice can no longer be seen: the session
-/// stops as if the user pressed it (fail-safe), and the run ends.
+/// stops as if the user pressed it (fail-safe), and the run ends, saying why.
 pub fn hooks_lost(t: f64) -> [UserEvent; 2] {
     let esc = |t| UserEvent {
         kind: UserEventKind::KeyDown { escape: true },
-        tag: 0,
+        tag: MONITOR_LOST_TAG,
         t,
     };
     [esc(t), esc(t + 0.01)]
@@ -128,6 +128,11 @@ mod tests {
         let mut a = InputArbiter::new();
         let d: Vec<Decision> = hooks_lost(5.0).into_iter().map(|e| a.observe(e, false)).collect();
         assert_eq!(d.last(), Some(&Decision::KillAll), "losing the hooks stops the session");
+        assert_eq!(
+            a.kill.reason(),
+            Some(freefall_client_core::safety::MONITOR_LOST),
+            "and says why"
+        );
     }
 
     #[test]
