@@ -19,7 +19,7 @@ from .. import draw, instant
 from ..app_notes import AppNotes
 from ..audio.local_speech import LocalSpeechError, is_local
 from ..audio.early import EarlyTranscriber, early_enabled
-from ..audio.stt import AudioTooLong, MissingSTTKey, make_stt, voice_stays_local
+from ..audio.stt import AudioTooLong, LocalURLError, MissingSTTKey, make_stt, voice_stays_local
 from ..audio.utterance import clean_transcript, heard_speech, is_stop
 from ..brain import BrainConfig
 from ..brain.prompt import BACKGROUND_HINT
@@ -142,6 +142,25 @@ def _transcription_error(spec: str, exc: Exception) -> str:
         "no server answered": "Cannot reach the speech service.",
         "network error": "Speech service connection failed.",
     }.get(reason, "Transcription failed. Try typing.")
+
+
+class SpeechSetting(RuntimeError):
+    """The speech setting itself cannot work: a different recording changes
+    nothing, only a different setting (or URL) does.
+
+    `short` is the whole line the app's 40-character overlay shows (public
+    #544: a longer message is replaced by "I could not hear that", which hides
+    the cause); `detail` is the reason for brain.log."""
+
+    def __init__(self, short: str, detail: str):
+        super().__init__(detail)
+        self.short, self.detail = short, detail
+
+
+# What push to talk says when the setting is the problem. Each fits the
+# overlay (test_ptt_overlay_fits.py): the setting is the fix, so it is named.
+LOCAL_URL_SHORT = "Local speech URL must be 127.0.0.1."
+SETTING_SHORT = "Speech setting invalid. See Settings."
 
 
 class NoModel:
@@ -275,6 +294,9 @@ class Session:
         # (audio/early.py); one per recording, handed to listen() at the end.
         # It only transcribes: nothing is planned or run before the release.
         self.early = None
+        # Set when the speech setting itself cannot work (Session.speech): the
+        # same reason is reported for every recording instead of rebuilding it.
+        self.speech_error: SpeechSetting | None = None
         self.warming = None  # the chosen provider getting ready (warm_provider)
         self.display = 0
         self.live = None
@@ -557,12 +579,31 @@ class Session:
             self.early.cancel()
             self.early = None
 
+    def speech(self):
+        """The speech-to-text this session records with.
+
+        A setting the brain cannot use raises SpeechSetting, which names the
+        setting in the overlay instead of a failed transcription (the reason
+        alone used to reach brain.log). It is remembered: a setting that cannot
+        work is reported the same way for every recording, not rebuilt and
+        swallowed once per recording by feed_early."""
+        if self.speech_error is not None:
+            raise self.speech_error
+        try:
+            return make_stt(self.cfg.stt, self.cfg)
+        except LocalURLError as exc:  # a local Whisper URL that is not loopback
+            self.speech_error = SpeechSetting(LOCAL_URL_SHORT, str(exc))
+            raise self.speech_error from exc
+        except ValueError as exc:  # an unknown vendor, or an unusable base URL
+            self.speech_error = SpeechSetting(SETTING_SHORT, str(exc))
+            raise self.speech_error from exc
+
     def feed_early(self, payload):
         if self.early is None:
             try:
                 if not early_enabled(self.cfg):
                     return
-                self.early = EarlyTranscriber(make_stt(self.cfg.stt, self.cfg), 24000)
+                self.early = EarlyTranscriber(self.speech(), 24000)
             except Exception:
                 return  # a bad setting or STT: transcribe at release as before
         self.early.feed(payload, self.audio)
@@ -579,7 +620,7 @@ class Session:
                     self.telemetry.event("stt_early", wait_ms=round(early.stats.wait_ms, 1))
             if text is None:
                 # Silence is never transcribed (nor sent to a cloud speech service).
-                text = await make_stt(self.cfg.stt, self.cfg).transcribe(pcm, 24000) if heard_speech(pcm, 24000) else ""
+                text = await self.speech().transcribe(pcm, 24000) if heard_speech(pcm, 24000) else ""
             # Speech-to-text writes noise as tags ("[BLANK_AUDIO]", "(coughing)"):
             # those are not a request, so nothing is planned for them.
             text = clean_transcript(text)
@@ -612,6 +653,10 @@ class Session:
                 f"That was {math.ceil(exc.seconds)} s of speech; {exc.vendor_label} transcribes at most "
                 f"{exc.limit_s:.0f} s at a time. Nothing was sent. Say it in shorter parts, or type it.",
             )
+        except SpeechSetting as exc:
+            # Nothing about the recording changes this: name the setting the
+            # user has to fix, and keep the reason for brain.log.
+            await self.audio_error(exc.short, exc.detail)
         except LocalSpeechError as exc:
             await self.audio_error(_fit(str(exc), "Speech model not ready. See Settings."), exc.detail)
         except MissingKey as exc:
