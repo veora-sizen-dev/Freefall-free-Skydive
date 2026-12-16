@@ -8,6 +8,10 @@ import Testing
         #expect(BrainLaunch.spec(provider: "OpenRouter", model: "google/gemini-3.1-flash-lite") == "openrouter:google/gemini-3.1-flash-lite")
         #expect(BrainLaunch.spec(provider: "Anthropic", model: "  ") == "anthropic:claude-haiku-5-5")
         #expect(BrainLaunch.spec(provider: "Local", model: "llava") == "ollama:llava")
+        // Custom local server (oMLX/LM Studio/vLLM): vendor reaches the brain,
+        // URL comes from user config base_urls (e.g. http://127.0.0.1:8095/v1).
+        #expect(BrainLaunch.spec(provider: "Local (custom server)", model: "") == "openai-compatible:qwen4-35b-a3b-oq4e-mtp")
+        #expect(BrainLaunch.provider(named: "Local (custom server)").keyAccount == nil)
         #expect(BrainLaunch.spec(provider: "Demo", model: "") == "fake:demo")
         #expect(BrainLaunch.spec(provider: "openai", model: "gpt-6-luna") == "openai:gpt-6-luna")
         #expect(BrainLaunch.keyAccounts == ["OPENROUTER_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY",
