@@ -900,7 +900,7 @@ class Session:
             app_notes=AppNotes.in_data_dir(cfg.data_dir) if self.app_notes and getattr(cfg, "data_dir", "") else None,
             telemetry=self.telemetry,
             frames_held=lambda: self.frames_held,
-            frame_ready=lambda f: self.frame_hold(f) is None and (self.fresh_after is None or f.t > self.fresh_after),
+            frame_ready=lambda f: self._frame_ready(f, self.fresh_after),
             config=BrainConfig(
                 dry_run=self.mode == "dry-run",
                 max_turns=cfg.turns_for(self.mode),
@@ -1071,6 +1071,16 @@ class Session:
             return f"held: the app is not sending the screen ({self.frames_held[0]}); wait until it does"
         return "held: waiting for a fresh frame after the app resumed sending the screen"
 
+    def _frame_ready(self, frame, after):
+        if self.frame_hold(frame) is not None:
+            return False
+        if after is None:
+            return True
+        # A heartbeat can share Stop's clock tick. Its sequence must still
+        # be newer than the last frame in the ring when Stop ran.
+        stamp, seq = after
+        return frame.t >= stamp and frame.seq > seq
+
     async def fresh(self, *, allow_held=False):
         while True:
             if self.frames_held is not None:
@@ -1085,9 +1095,7 @@ class Session:
             generation = self._frame_generation
             if not await self.ring.wait_for(
                 lambda f, after=after, generation=generation: (
-                    self.frames_held is not None
-                    or self._frame_generation != generation
-                    or (self.frame_hold(f) is None and (after is None or f.t > after))
+                    self.frames_held is not None or self._frame_generation != generation or self._frame_ready(f, after)
                 ),
                 5,
             ):
@@ -1509,7 +1517,9 @@ class Session:
                 # Live act/draw/delegate tools, not the one calling stop (the
                 # Live `task stop` tool runs this and must finish it).
                 tools = self.live.cancel_tools()
-            self.fresh_after = self.clock.now()
+            stamp = self.clock.now()
+            latest = self.ring.newest()
+            self.fresh_after = (stamp, latest.seq if latest is not None else -1)
             for job in (self.transcription, self.job):
                 if job and not job.done() and job != asyncio.current_task():
                     job.cancel()
