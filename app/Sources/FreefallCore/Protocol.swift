@@ -140,6 +140,8 @@ public struct SessionCreate: Codable, Equatable, Sendable {
 /// the offline fake stay reachable from `freefall-client` for development only.
 public enum LiveProviders {
     public static let appDefault = "gemini-live:gemini-4-live"
+    /// Selected separately, only when this exact planner is already in use.
+    public static let doubao = BrainLaunch.spec(provider: "Doubao", model: "")
     public static let appVendors: Set<String> = ["gemini-live", "gemini", "openai-realtime", "realtime", "openai"]
 
     /// `spec` when the app may use it, else the default.

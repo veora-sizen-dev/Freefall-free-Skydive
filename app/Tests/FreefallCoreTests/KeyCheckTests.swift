@@ -21,6 +21,26 @@ import Testing
         #expect(KeyCheck.request(provider: "OpenAI", key: "   ") == nil)
     }
 
+    @Test func doubaoChecksTheBeijingModelListWithoutSendingUserInput() throws {
+        let r = try #require(KeyCheck.request(provider: "Doubao", key: " example "))
+        #expect(r.url?.absoluteString == "https://ark.cn-beijing.volces.com/api/v3/models")
+        #expect(r.value(forHTTPHeaderField: "Authorization") == "Bearer example")
+        #expect(r.httpMethod == "GET" && r.httpBody == nil)
+        #expect(KeyCheck.vendor(provider: "Doubao") == "ark")
+    }
+
+    @Test func doubaoChecksOnlyTheConfiguredGateway() async {
+        var sent: [URLRequest] = []
+        func check(_ base: String) async -> KeyCheck.Verdict {
+            await KeyCheck.check(provider: "Doubao", key: "example", baseURL: base) { sent.append($0); return 404 }
+        }
+        #expect(await check("https://gateway.example/ark/") == .notVerified)
+        #expect(sent.last?.url?.absoluteString == "https://gateway.example/ark/models")
+        #expect(sent.last?.httpBody == nil)
+        #expect(await check("http://gateway.example/ark") == .notVerified)
+        #expect(sent.count == 1)
+    }
+
     @Test func verdicts() async {
         func check(_ status: Int?) async -> KeyCheck.Verdict {
             await KeyCheck.check(provider: "Anthropic", key: "k") { r in

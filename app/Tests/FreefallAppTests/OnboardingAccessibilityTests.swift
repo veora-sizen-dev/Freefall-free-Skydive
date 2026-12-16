@@ -92,6 +92,17 @@ let expectedLabels: [OnboardingStep: [String]] = [
 ]
 
 @MainActor
+@Test func doubaoIsAvailableDuringManualSetup() async {
+    let state = onboardingState()
+    state.provider = "Doubao"
+    state.model = BrainLaunch.provider(named: state.provider).defaultModel
+    state.keyIsSaved = { $0 == "ARK_API_KEY" }
+    let entries = await spoken(.agent, state)
+    #expect(entries.contains { $0.control && $0.label == "Provider: Doubao" })
+    #expect(state.recipients(includeLive: false) == ["Volcengine Ark (Doubao)"])
+}
+
+@MainActor
 @Test func everyOnboardingScreenGivesVoiceOverLabelsAndHints() async {
     let state = onboardingState()
     for step in OnboardingStep.allCases {

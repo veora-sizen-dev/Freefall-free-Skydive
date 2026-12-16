@@ -1,0 +1,714 @@
+"""Generated PCM, a fake WebSocket peer and mocked HTTP. Never open a microphone or send input."""
+
+import asyncio
+import base64
+import json
+import math
+import struct
+from types import SimpleNamespace
+
+import httpx
+import pytest
+
+from freefall.config import ARK_SEED, Config
+from freefall.live import ark
+from freefall.providers import _http
+from freefall.providers.fake import FakeProvider
+from freefall.server.session import HEADER, LiveStartError, Session
+
+from test_providers import sse
+from test_server import frame
+
+WORD = b"\x00\x20" * 960 * 6
+SILENCE = bytes(960 * 2 * 20)
+SENTENCE = WORD + SILENCE
+
+
+def microphone(s, pcm=SENTENCE):
+    s.media(HEADER.pack(2, 0.6, 1) + pcm)
+
+
+@pytest.fixture
+def session(monkeypatch):
+    monkeypatch.setenv("ARK_API_KEY", "test")
+    monkeypatch.delenv("FREEFALL_ARK_BASE_URL", raising=False)
+
+    async def send(raw):
+        event = json.loads(raw)
+        s.events.append((event["type"], event["data"]))
+        if event["type"] == "computer.commands":
+            for cmd in event["data"]["cmds"]:
+                s.resolve(cmd["cmd_id"], {"ok": True})
+
+    # A standalone brain authorizes Live and its planner independently.
+    cfg = Config(provider=ARK_SEED, live_provider=ARK_SEED, decider="fake", max_turns=1)
+    s = Session(cfg, ws=SimpleNamespace(send=send))
+    s.events = []
+    s.media(frame())
+    return s
+
+
+def events(s, kind):
+    return [data for name, data in s.events if name == kind]
+
+
+def reply(text):
+    return sse(
+        [
+            {"type": "response.output_text.delta", "delta": text},
+            {"type": "response.output_text.done", "text": text},
+            {"type": "response.completed", "response": {"status": "completed"}},
+        ]
+    )
+
+
+@pytest.mark.parametrize("case", ["missing", "other_planner", "other_model", "local", "local_model"])
+def test_voice_requires_an_explicit_matching_seed_route(session, monkeypatch, case):
+    s = session
+    spec = ARK_SEED
+    if case == "missing":
+        monkeypatch.delenv("ARK_API_KEY")
+    if case == "other_planner":
+        s.cfg.provider = "openai:other"
+    if case == "other_model":
+        spec = s.cfg.provider = s.cfg.live_provider = "ark:ep-other"
+    if case.startswith("local"):
+        s.cfg.stt = "whisper-local" if case == "local" else "parakeet:v3"
+    reason = "same Seed 2.2 Turbo model"
+    if case == "missing":
+        reason = "ARK_API_KEY"
+    if case.startswith("local"):
+        reason = "voice stays on this Mac"
+    with pytest.raises(ValueError if case.startswith("local") else LiveStartError, match=reason):
+        asyncio.run(s.live_start(spec))
+    assert not s.live and events(s, "live.state")[-1]["on"] is False
+
+
+@pytest.mark.parametrize("stt", ["whisper-local", "parakeet:v3"])
+def test_local_speech_explains_clips_once_on_a_doubao_live_request(session, stt):
+    session.cfg.stt = stt
+    # No provider override. The brain must describe the selected Live route.
+    asyncio.run(session.receive(json.dumps({"type": "live.start", "data": {}})))
+    assert session.live is None
+    [(kind, data)] = session.events
+    assert kind == "live.state" and not data["on"] and data["provider"] == ARK_SEED
+    error = data["error"]
+    assert ("Voice stays on this Mac" if stt == "whisper-local" else stt) in error
+    assert "voice clip" in error and "Ark" in error and "pause" in error
+    assert "stream" not in error
+
+
+def test_seed_planner_with_realtime_live_still_explains_streaming(session):
+    session.cfg.stt = "whisper-local"
+    session.cfg.live_provider = "gemini-live:gemini-4-live"
+    with pytest.raises(ValueError, match="voice stays on this Mac"):
+        asyncio.run(session.live_start())
+    message = events(session, "live.state")[-1]["error"]
+    assert "stream" in message and "Ark" not in message
+
+
+def test_only_an_addressed_utterance_reaches_the_planner_on_the_current_frame(session, monkeypatch):
+    s = session
+    requests = []
+    responses = iter(
+        [
+            '{"transcript":"下午见","addressed":false}',
+            '{"transcript":"请指出搜索框","addressed":true}',
+            'say "在左边"\ndone "已指出"\n',
+        ]
+    )
+
+    def http(request):
+        body = json.loads(request.content)
+        requests.append(body)
+        if len(requests) == 2:
+            s.media(frame(seq=18, color="blue"))  # changed while transcribing
+        return reply(next(responses))
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(http)) as client:
+            monkeypatch.setattr(_http, "client", lambda *_: client)
+            await s.receive(json.dumps({"type": "live.start", "data": {"provider": ARK_SEED}}))
+            assert events(s, "live.state")[-1]["provider"] == ARK_SEED
+            microphone(s, SILENCE)
+            assert not requests and not s.audio and not s.live.turn
+            microphone(s)
+            await s.live.turn
+            assert len(requests) == 1 and not s.job and not events(s, "live.transcript")
+            for i in range(0, len(SENTENCE), 314):
+                microphone(s, SENTENCE[i : i + 314])
+            await asyncio.wait_for(s.live.turn, 3)
+            assert [t["text"] for t in events(s, "live.transcript")] == ["请指出搜索框"]
+            assert len(requests) == 3
+            for body in requests[:2]:
+                parts = body["input"][-1]["content"]
+                assert len(parts) == 1 and parts[0]["audio_url"].startswith("data:audio/wav;base64,UklGR")
+                assert body["text"]["format"]["type"] == "json_object"
+            assert all(not body["store"] and body["model"] == ARK_SEED.split(":")[1] for body in requests)
+            newest = requests[2]["input"][-1]["content"][-1]["image_url"]
+            assert base64.b64decode(newest.split(",")[1]) == s.ring.newest().jpeg
+            assert all(cmd["mode"] == "dry-run" for batch in events(s, "computer.commands") for cmd in batch["cmds"])
+            assert events(s, "say") == [{"text": "在左边"}]
+            await s.close()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        '{"transcript":"send","addressed":"true"}',
+        '{"transcript":"send","addressed":1}',
+        '{"transcript":"send","addressed":false,"addressed":true}',
+        '{"transcript":"send","addressed":true,"lines":["click 1 1"]}',
+        '{"transcript":null,"addressed":true}',
+        "not json",
+    ],
+)
+def test_malformed_speech_never_starts_a_job(session, monkeypatch, data):
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _: reply(data))) as client:
+            monkeypatch.setattr(_http, "client", lambda *_: client)
+            await session.live_start(ARK_SEED)
+            microphone(session)
+            await session.live.turn
+            assert not session.job and not events(session, "live.transcript")
+            errors = events(session, "error")
+            assert errors and "send" not in str(errors) and data not in str(errors)
+            await session.close()
+
+    asyncio.run(run())
+
+
+def test_cancelled_transcript_cannot_come_back_after_new_speech(session, monkeypatch):
+    s = session
+    started = asyncio.Event()
+
+    async def recognize(*_):
+        if started.is_set():
+            return "停止。"
+        started.set()
+        try:
+            await asyncio.Future()
+        except asyncio.CancelledError:
+            return "send anyway"
+
+    async def run():
+        monkeypatch.setattr(ark, "recognize", recognize)
+        await s.live_start(ARK_SEED)
+        microphone(s)
+        old = s.live.turn
+        await asyncio.wait_for(started.wait(), 1)
+        microphone(s, WORD)
+        await asyncio.wait_for(old, 1)
+        microphone(s, SILENCE)
+        await s.live.turn
+        assert not s.job and [t["text"] for t in events(s, "live.transcript")] == ["停止。"]
+        await s.close()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("during", ["speech", "escape", "off"])
+def test_interrupt_a_running_plan_before_the_first_command(session, monkeypatch, during):
+    s = session
+    planning = asyncio.Event()
+
+    async def recognize(*_):
+        return "查找日历"
+
+    class Planner(FakeProvider):
+        async def stream(self, *a, **kw):
+            planning.set()
+            try:
+                await asyncio.Future()
+            except asyncio.CancelledError:
+                yield "click 10 10\n"  # late completion from a cancelled transport
+
+    async def run():
+        monkeypatch.setattr(ark, "recognize", recognize)
+        monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: Planner())
+        await s.live_start(ARK_SEED)
+        microphone(s)
+        await asyncio.wait_for(planning.wait(), 2)
+        if during == "speech":
+            microphone(s, WORD)  # no pause or second transcript yet
+            await s.live.ready
+        elif during == "escape":
+            await s.receive(json.dumps({"type": "computer.input.nack", "data": {"scope": "escape"}}))
+        else:
+            await s.live_stop()
+        assert (s.live is not None) == (during == "speech")
+        assert s.job.done() and s.current is None and not s.turn_busy()
+        assert not events(s, "computer.commands") and not s.pending
+        await s.close()
+
+    asyncio.run(run())
+
+
+def test_cutoff_discards_the_tail_then_accepts_the_next_whole_sentence(session, monkeypatch):
+    s = session
+    clips = []
+
+    async def recognize(_, pcm, rate):
+        clips.append(pcm)
+        return "stop"
+
+    async def run():
+        monkeypatch.setattr(ark, "recognize", recognize)
+        await s.live_start(ARK_SEED)
+        for _ in range(25):  # 25 x 1.2 s reaches the actual 30 s cap.
+            microphone(s, WORD * 5)
+        microphone(s, WORD)  # tail without a pause
+        microphone(s, SILENCE)
+        await s.live.turn
+        assert not clips and events(s, "error")
+        microphone(s)
+        await s.live.turn
+        assert len(clips) == 1 and not s.job
+        await s.close()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("during", ["mode", "share", "stop", "other_task", "guard", "provider_timeout"])
+def test_late_reply_is_not_an_instruction_after_context_changes(session, monkeypatch, during):
+    s = session
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def recognize(*_):
+        started.set()
+        try:
+            await release.wait()
+        except asyncio.CancelledError:
+            pass  # deliberately emulate a transport that returns after cancellation
+        return "open the last file"
+
+    async def run():
+        monkeypatch.setattr(ark, "recognize", recognize)
+        await s.live_start(ARK_SEED)
+        agent = s.live
+        if during == "provider_timeout":
+            agent.timeout = 0.01
+        microphone(s)
+        await asyncio.wait_for(started.wait(), 1)
+        if during == "mode":
+            s.modes.add("guide")
+            await s.call("set_mode", mode="guide")
+            assert not s.live
+        elif during == "share":
+            s.target_app = "Different window"
+        elif during == "other_task":
+            s.job = asyncio.create_task(asyncio.sleep(0))
+            await s.job
+        elif during == "stop":
+            await s.stop()
+        elif during == "guard":
+            s.frame_guard = SimpleNamespace(tripped=True)
+        if during != "provider_timeout":
+            release.set()
+        await asyncio.wait_for(asyncio.gather(agent.turn, return_exceptions=True), 1)
+        assert not s.tasks.list() and not events(s, "live.transcript")
+        if during == "provider_timeout":
+            assert events(s, "error")
+        await s.close()
+
+    asyncio.run(run())
+
+
+def test_unrelated_work_owns_the_entire_utterance_even_if_it_finishes_mid_word(session, monkeypatch):
+    s = session
+    calls = []
+
+    async def recognize(*args):
+        calls.append(args)
+        return "stop"
+
+    async def run():
+        monkeypatch.setattr(ark, "recognize", recognize)
+        await s.live_start(ARK_SEED)
+        other = asyncio.Event()
+        s.job = asyncio.create_task(other.wait())
+        microphone(s, WORD)
+        other.set()
+        assert await s.job
+        microphone(s, WORD + SILENCE)
+        assert not s.live.turn and not calls
+        microphone(s)
+        await s.live.turn
+        assert len(calls) == 1
+        await s.close()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("reason", ["stop", "odd_sample", "oversize"])
+def test_never_send_the_rest_of_a_cut_sentence(session, monkeypatch, reason):
+    s = session
+    clips = []
+
+    async def recognize(_, pcm, rate):
+        clips.append(pcm)
+        return "cancel"
+
+    async def run():
+        monkeypatch.setattr(ark, "recognize", recognize)
+        await s.live_start(ARK_SEED)
+        microphone(s, WORD)
+        if reason == "stop":
+            await s.stop()
+        else:
+            with pytest.raises(ValueError):
+                microphone(s, b"x" if reason == "odd_sample" else bytes(96002))
+        microphone(s)
+        assert not clips and not s.live.turn
+        microphone(s)
+        await s.live.turn
+        assert len(clips) == 1
+        await s.close()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "quiet_ms, onset_ms, gap_ms",
+    [(800, 20, 0), (820, 20, 0), (800, 20, 40), (820, 0, 0), (20, 0, 0)],
+)
+def test_stop_between_audio_blocks(session, monkeypatch, quiet_ms, onset_ms, gap_ms):
+    s = session
+    clips = []
+
+    async def recognize(_, pcm, rate):
+        clips.append(pcm)
+        return "cancel"
+
+    async def run():
+        monkeypatch.setattr(ark, "recognize", recognize)
+        await s.live_start(ARK_SEED)
+        samples_per_ms = s.live.rate // 1000
+        # At 800 ms the onset is still in a partial block. At 820 ms the VAD has seen it.
+        quiet = b"\x01\x00" * (samples_per_ms * quiet_ms)  # mark the pre-Stop samples
+        microphone(s, quiet + WORD[: 2 * samples_per_ms * onset_ms])
+        await s.stop()
+        s.media(frame(seq=18))
+        if onset_ms:
+            microphone(s, bytes(2 * samples_per_ms * gap_ms) + SENTENCE)
+            assert s.live.turn is None and not clips
+        microphone(s)
+        assert s.live.turn is not None
+        await s.live.turn
+        assert len(clips) == 1 and WORD in clips[0]
+        assert b"\x01\x00" not in clips[0]
+        await s.close()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("bad_size", [0, 1, 96002], ids=["onset", "odd", "oversize"])
+def test_repeated_stop_counts_only_silence_since_the_cut(session, bad_size):
+    async def run():
+        s = session
+        s.cfg.live_silence_ms = 700
+        await s.live_start(ARK_SEED)
+        microphone(s, SILENCE)
+        if bad_size:
+            with pytest.raises(ValueError):
+                microphone(s, bytes(bad_size))
+        else:
+            microphone(s, WORD[:960])  # 20 ms of speech
+        await s.stop()
+        microphone(s, bytes(48 * 680))
+        await s.stop()
+        assert s.live.discard
+        microphone(s, bytes(48 * 20))  # The pause is complete but the block is not.
+        await s.stop()
+        assert not s.live.discard
+        await s.close()
+
+    asyncio.run(run())
+
+
+@pytest.fixture
+def captured_clips(monkeypatch):
+    """Record only the audio offered for transcription. Never start the planner."""
+    clips = []
+
+    async def recognize(_, pcm, rate):
+        clips.append(pcm)
+        return "cancel"
+
+    monkeypatch.setattr(ark, "recognize", recognize)
+    return clips
+
+
+def feed_after_stop(session, tail, gap, fresh, pause_ms=700):
+    """Cut the first word, then feed its tail and a new phrase across 40 ms packets."""
+    s = session
+
+    async def run():
+        s.cfg.live_silence_ms = pause_ms
+        await s.live_start(ARK_SEED)
+        try:
+            microphone(s, WORD[:960])  # 20 ms onset
+            await s.stop()
+            s.media(frame(seq=18))
+            pcm = tail + gap + fresh + bytes(48 * (pause_ms + 80))
+            for offset in range(0, len(pcm), 1920):
+                microphone(s, pcm[offset : offset + 1920])
+            if s.live.turn:
+                await s.live.turn
+        finally:
+            await s.close()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "pause_ms, tail_samples",
+    [(700, 960), (720, 960), (740, 960), (760, 960), (700, 480), (700, 492), (2000, 960)],
+)
+def test_new_sentence_after_an_exact_pause(session, captured_clips, pause_ms, tail_samples):
+    tail = b"\x00\x10" * tail_samples
+    feed_after_stop(session, tail, bytes(48 * pause_ms), WORD, pause_ms)
+    assert len(captured_clips) == 1 and WORD in captured_clips[0]
+    assert b"\x00\x10" not in captured_clips[0]
+
+
+@pytest.mark.parametrize("silence_samples", [16_799, 16_800, 16_801])
+@pytest.mark.parametrize("soft_tail", [True, False])
+def test_soft_speech_at_either_edge_of_the_pause(session, captured_clips, silence_samples, soft_tail):
+    # 700 ms is exactly 16,800 samples. One missing sample still joins the words.
+    tail = (b"\xf0\x00" if soft_tail else b"\x00\x10") * 492  # 20.5 ms
+    fresh = WORD if soft_tail else b"\xf0\x00" * 5760
+    feed_after_stop(session, tail, bytes(2 * silence_samples), fresh)
+    if silence_samples < 16_800:
+        assert not captured_clips
+    else:
+        assert len(captured_clips) == 1 and fresh in captured_clips[0]
+        assert tail[:2] not in captured_clips[0]
+
+
+@pytest.mark.parametrize("silence_samples", [16_799, 16_800])
+def test_pause_after_a_zero_crossing(session, captured_clips, silence_samples):
+    # The 200 Hz tail crosses zero at sample 480 but continues for 12 more samples.
+    tail = b"".join(struct.pack("<h", round(400 * math.sin(2 * math.pi * i / 120))) for i in range(492))
+    feed_after_stop(session, tail, bytes(2 * silence_samples), WORD)
+    assert len(captured_clips) == int(silence_samples >= 16_800)
+
+
+@pytest.mark.parametrize("extra_ms", [0, 5, 100])
+def test_isolated_noise_peaks_do_not_hold_a_cancelled_turn_open(session, captured_clips, extra_ms):
+    # One sample above the level threshold per millisecond, with quiet gaps.
+    room = (bytes(46) + b"\xf0\x00") * 700 + bytes(48 * extra_ms)
+    feed_after_stop(session, b"\x00\x10" * 960, room, WORD)
+    assert len(captured_clips) == 1 and WORD in captured_clips[0]
+
+
+@pytest.mark.parametrize("lead_ms, onset_ms, silence_ms", [(820, 20, 0), (820, 20, 420), (805, 10, 10)])
+def test_stop_remembers_a_quiet_onset_even_after_pre_roll(session, captured_clips, lead_ms, onset_ms, silence_ms):
+    s = session
+
+    async def run():
+        s.cfg.live_silence_ms = 700
+        await s.live_start(ARK_SEED)
+        try:
+            # -42.7 dBFS alone, but below -45 when pooled with the preceding silence.
+            microphone(s, bytes(48 * lead_ms) + b"\xf0\x00" * (24 * onset_ms) + bytes(48 * silence_ms))
+            await s.stop()
+            s.media(frame(seq=18))
+            microphone(s)
+            if s.live.turn:
+                await s.live.turn
+            assert not captured_clips
+            microphone(s)
+            await s.live.turn
+            assert len(captured_clips) == 1
+        finally:
+            await s.close()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("extra_samples", [0, 492])
+def test_complete_pause_closes_the_phrase_without_waiting_for_the_next_word(session, captured_clips, extra_samples):
+    s = session
+
+    async def run():
+        s.cfg.live_silence_ms = 700
+        await s.live_start(ARK_SEED)
+        try:
+            first = WORD + b"\x00\x20" * extra_samples
+            second = b"\x00\x10" * 5760
+            pause = bytes(2 * 16_800)
+            microphone(s, first + pause[:-2])
+            assert s.live.turn is None
+            microphone(s, pause[-2:])
+            assert s.live.turn is not None
+            await s.live.turn
+            microphone(s, second + pause)
+            await s.live.turn
+            assert captured_clips == [first + pause, second + pause]
+        finally:
+            await s.close()
+
+    asyncio.run(run())
+
+
+def test_new_phrase_in_the_same_packet_supersedes_pending_transcription(session, captured_clips):
+    s = session
+
+    async def run():
+        s.cfg.live_silence_ms = 700
+        await s.live_start(ARK_SEED)
+        try:
+            pause = bytes(2 * 16_800)
+            latest = b"\x00\x10" * 5760
+            # The second phrase starts before the first transcription can run.
+            microphone(s, WORD + pause + latest + pause)
+            assert s.live.turn is not None
+            await s.live.turn
+            assert captured_clips == [latest + pause]
+        finally:
+            await s.close()
+
+    asyncio.run(run())
+
+
+def test_playback_echo_does_not_become_an_instruction(session, monkeypatch):
+    s = session
+
+    async def recognize(*_):
+        return "请点击搜索。"
+
+    async def run():
+        monkeypatch.setattr(ark, "recognize", recognize)
+        await s.live_start(ARK_SEED, speak=True)
+        await s.emit("say", text="请点击搜索")
+        microphone(s)
+        await s.live.turn
+        assert not s.job and not events(s, "live.transcript")
+        await s.close()
+
+    asyncio.run(run())
+
+
+def test_bench_rejects_a_clip_backend_before_starting_realtime_tools(capsys):
+    from freefall.bench_live import bench_live
+
+    args = SimpleNamespace(live_provider=ARK_SEED, modes="live")
+    assert asyncio.run(bench_live(args, Config())) == 2
+    assert "realtime" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("mode", ["guide", "dry-run", "background", "drive"])
+def test_spoken_requests_keep_the_mode_and_its_confirmation_gate(session, monkeypatch, mode):
+    from brain_host import as_brain_host
+    from test_server import DELETE
+
+    as_brain_host(monkeypatch, "macos")
+    s = session
+    s.platform = "macos"
+    s.mode, s.modes, s.consent = mode, {mode}, mode == "drive"
+    planner = FakeProvider(script=DELETE + "\n")
+    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
+
+    async def recognize(*_):
+        return "请删除选中的文件"
+
+    async def run():
+        monkeypatch.setattr(ark, "recognize", recognize)
+        await s.live_start(ARK_SEED)
+        microphone(s)
+        if mode in ("background", "drive"):
+            async with asyncio.timeout(3):
+                while not events(s, "confirm.request"):
+                    await asyncio.sleep(0.01)
+            request = events(s, "confirm.request")[0]
+            if mode == "drive":
+                microphone(s, WORD)
+                await s.live.ready  # approval for the abandoned job must do nothing
+            await s.receive(
+                json.dumps(
+                    {
+                        "type": "confirm.reply",
+                        "data": {"confirm_id": request["confirm_id"], "approved": mode == "drive"},
+                    }
+                )
+            )
+        await asyncio.wait_for(asyncio.gather(s.live.turn, return_exceptions=True), 3)
+        assert planner.calls
+        cmds = [c for batch in events(s, "computer.commands") for c in batch["cmds"]]
+        assert [c["line"] for c in cmds] == ([DELETE] if mode == "dry-run" else [])
+        assert all(c["mode"] == "dry-run" for c in cmds)
+        await s.close()
+
+    asyncio.run(run())
+
+
+def test_live_start_retry_and_stop_over_the_v1_wire(monkeypatch):
+    from test_server import client, send, until
+
+    async def run():
+        monkeypatch.delenv("ARK_API_KEY", raising=False)
+        monkeypatch.delenv("FREEFALL_ARK_BASE_URL", raising=False)
+        async with client() as (ws, s):
+            s.cfg.provider = ARK_SEED
+            s.cfg.live_provider = ARK_SEED
+            s.cfg.stt = ARK_SEED
+            await send(ws, "live.start", provider=ARK_SEED)
+            assert "ARK_API_KEY" in (await until(ws, "live.state", on=False))["error"]
+            monkeypatch.setenv("ARK_API_KEY", "test")
+            await send(ws, "live.start")  # use the authorized Live default from the brain
+            state = await until(ws, "live.state", on=True)
+            assert state["provider"] == ARK_SEED
+            assert state["audio_rate"] == 24_000 and state.get("fps") is None
+            async with httpx.AsyncClient(
+                transport=httpx.MockTransport(lambda _: reply('{"transcript":"停止","addressed":true}'))
+            ) as http:
+                monkeypatch.setattr(_http, "client", lambda *_: http)
+                await ws.send(HEADER.pack(2, 1.0, 1) + SENTENCE)
+                await until(ws, "live.transcript", role="user", text="停止", final=True)
+                await send(ws, "live.stop")
+                await until(ws, "live.state", on=False)
+                assert not s.live and not s.job and not s.audio
+
+    asyncio.run(run())
+
+
+def test_background_voice_respects_the_acting_lock_and_releases_it_on_interruption(session, monkeypatch):
+    from freefall.safety.acting import AgentActing, acting
+
+    s = session
+    s.mode, s.modes = "background", {"background"}
+    planning = asyncio.Event()
+
+    async def recognize(*_):
+        return "请找到日历"
+
+    class Planner(FakeProvider):
+        async def stream(self, *a, **kw):
+            planning.set()
+            await asyncio.Future()
+            yield "click 10 10\n"
+
+    async def run():
+        monkeypatch.setattr(ark, "recognize", recognize)
+        monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: Planner())
+        await s.live_start(ARK_SEED)
+        with acting():
+            microphone(s)
+            await asyncio.wait_for(s.live.turn, 3)
+            assert not planning.is_set()
+            assert events(s, "error")[-1]["code"] == "agent_acting"
+        microphone(s)
+        await asyncio.wait_for(planning.wait(), 3)
+        with pytest.raises(AgentActing), acting():
+            pass
+        microphone(s, WORD)
+        await asyncio.wait_for(s.live.ready, 3)
+        with acting():
+            assert not events(s, "computer.commands")
+        await s.close()
+
+    asyncio.run(run())

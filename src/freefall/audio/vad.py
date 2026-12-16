@@ -64,15 +64,28 @@ class EnergyVAD:
     def _t(self) -> float:
         return self._total_samples / self.rate
 
-    def feed(self, pcm: bytes, *, emit_speech: bool = True) -> list[VADEvent]:
-        """Process every sample. Callers can skip the growing speech snapshot between partials."""
+    @property
+    def paused(self) -> bool:
+        """Whether the most recently processed audio contains a full pause."""
+        return self._silent_samples * 1000 >= self.hangover_ms * self.rate
+
+    @property
+    def threshold_db(self) -> float:
+        return max(self.min_db, self.noise_db + self.margin_db)
+
+    def feed(self, pcm: bytes, *, emit_speech: bool = True, pause_complete: bool = False) -> list[VADEvent]:
+        """Process every sample. Skip speech snapshots with emit_speech=False.
+
+        A caller tracking within-block silence may signal a complete pause on a quiet final block.
+        """
         # Count PCM16 samples so fractional milliseconds survive across chunks.
         if not pcm:
             return []
         samples = len(pcm) // 2
         self._total_samples += samples
         db = rms_dbfs(pcm)
-        voiced = db > max(self.min_db, self.noise_db + self.margin_db)
+        voiced = db > self.threshold_db
+        self._silent_samples = 0 if voiced else self._silent_samples + samples
         if not voiced and not self._active:
             self.noise_db = 0.95 * self.noise_db + 0.05 * db
         out: list[VADEvent] = []
@@ -90,7 +103,6 @@ class EnergyVAD:
         self._buf.extend(pcm)
         if voiced:
             self._peak_db = max(self._peak_db, db)
-        self._silent_samples = 0 if voiced else self._silent_samples + samples
         self._steady(db, voiced, samples)
         if emit_speech:
             out.append(VADEvent("speech", bytes(self._buf), self._t))
@@ -99,18 +111,24 @@ class EnergyVAD:
             # That steady sound is the room now: the next request has to rise
             # above it, and the noise alone opens nothing.
             self.noise_db = max(self.noise_db, self._steady_hi)
+        # A sample clock can also count the quiet tail of a mixed last block.
         if (
-            self._silent_samples * 1000 >= self.hangover_ms * self.rate
+            self.paused
+            or (pause_complete and not voiced)
             or escaped
             or len(self._buf) / 2 / self.rate >= self.max_utterance_s
         ):
             out.append(VADEvent("end", bytes(self._buf), self._t))
-            self._active = False
-            self._voiced_samples = 0
-            self._peak_db = -120.0
-            self._buf = bytearray()
-            self._pre = []
+            self.clear_utterance()
         return out
+
+    def clear_utterance(self) -> None:
+        """Drop the open utterance and its pre-roll, keeping the learned noise floor."""
+        self._active = False
+        self._voiced_samples = 0
+        self._peak_db = -120.0
+        self._buf = bytearray()
+        self._pre = []
 
     def utterance(self) -> bytes:
         """The open utterance so far (pre-roll included), or b"" between utterances."""

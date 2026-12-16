@@ -558,6 +558,7 @@ public final class ClientSession {
     }
 
     public func stopLive() {
+        if live?.provider == LiveProviders.doubao { stopSpeaking() }
         send(EventType.liveStop, [String: String]())
         voice.flush()
     }
@@ -843,6 +844,7 @@ public final class ClientSession {
             if let q = try? env.payload(AXQuery.self) { answerAX(q) }
         case EventType.liveState:
             if let l = try? env.payload(LiveState.self) {
+                if !l.on && live?.provider == LiveProviders.doubao { stopSpeaking() }
                 live = l.on ? l : nil
                 if !l.on { voice.flush() }
                 overlay?.model.set(state: l.on ? .listening : .idle)
@@ -856,7 +858,10 @@ public final class ClientSession {
             }
         case EventType.liveActivity:
             if let a = try? env.payload(LiveActivity.self) {
-                if a.interrupted == true { voice.flush() }
+                if a.interrupted == true {
+                    voice.flush()
+                    if live?.provider == LiveProviders.doubao { stopSpeaking() }
+                }
                 if a.who == "user", a.active, !busy { overlay?.model.set(state: .listening) }
                 events.liveActivity(a)
             }
@@ -927,7 +932,9 @@ public final class ClientSession {
     /// A `say` line: the bubble, and the voice unless Live is talking itself.
     func say(_ text: String) {
         overlay?.model.say(text)
-        if live == nil, !stopped { speaker?.speak(text) }
+        // Doubao Live returns text. Use only the opted-in local voice here.
+        let localReply = live?.provider == LiveProviders.doubao && speakLive && !(speaker is OpenAISpeech)
+        if !stopped && (live == nil || localReply) { speaker?.speak(text) }
         events.say(text)
     }
 

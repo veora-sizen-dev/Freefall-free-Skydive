@@ -168,7 +168,7 @@ freefall replay runs/                                                  # timing 
 
 ### Voice that stays on your Mac
 
-`--stt whisper-local` (in the app: Settings > Voice > "Voice stays on this Mac") turns speech into text on a Whisper server on this Mac. Freefall sends the audio only to a literal loopback address (127.0.0.1 or ::1), never follows a redirect, ignores proxy settings for this call and sends no key. Live mode is refused while it is on, because Live streams the microphone to its model. The text of your request still goes to the model you picked. No model is bundled; install the server once (tested with whisper.cpp v1.9.5, commit `d1be6fde11ac6e0407606b4e42fe72d34add8037`):
+`--stt whisper-local` (in the app: Settings > Voice > "Voice stays on this Mac") turns speech into text on a Whisper server on this Mac. Freefall sends the audio only to a literal loopback address (127.0.0.1 or ::1), never follows a redirect, ignores proxy settings for this call and sends no key. Live stays off with local speech recognition. Realtime Live would stream your voice to its model. Doubao Live would send a voice clip to Volcengine Ark after you pause. The text of your request still goes to the model you picked. No model is bundled; install the server once (tested with whisper.cpp v1.9.5, commit `d1be6fde11ac6e0407606b4e42fe72d34add8037`):
 
 ```bash
 git clone --depth 1 --branch v1.9.5 https://github.com/ggml-org/whisper.cpp
@@ -194,16 +194,35 @@ freefall notes remove Mail                                             # or: fre
 
 ## Live mode (preview)
 
-Live mode keeps one realtime multimodal model connected: it hears you continuously, sees the screen as it changes (about one frame per second while you talk, fewer when idle) and acts through tool calls while you are still speaking. It is separate from the `--live` flag, which only turns off dry-run.
+With a realtime provider, Live keeps one multimodal model connected. It hears you continuously, sees the screen as it changes (about one frame per second while you talk, fewer when idle) and acts through tool calls while you are still speaking. It is separate from the `--live` flag, which only turns off dry-run.
 
 - **Tools.** `act` runs command lines, `find` resolves a described target from the target app's accessibility tree first and falls back to a grounding model, `check` asks the decision model whether something is done, `say` shows text in the speech bubble, and `task` hands longer multi-step work to the regular planner.
 - **Same safety.** Every action goes through the same gate as the rest of Freefall: confirmation for sends, deletes, payments and credentials, the Dry-run, Background and Drive modes, and Esc twice. Raw coordinates are only accepted near something `find` returned.
-- **Privacy.** Live streams your voice and the whole screen to the Live model while it is on. In Private mode only the app you pick is captured and read: accessibility lookups read that app only and anything outside its windows is masked out of the frames. Password field values are never read in either mode.
+- **Privacy.** Realtime Live streams your voice and the whole screen to the Live model while it is on. In Private mode only the app you pick is captured and read: accessibility lookups read that app only and anything outside its windows is masked out of the frames. Password field values are never read in either mode.
 - **Providers.** `live_provider` in `freefall.toml`: `gemini-live:<model>` (default) or `openai-realtime:<model>`. `qwen:<model>` (Qwen Omni realtime) is experimental and untested: the CLI can use it, the app never offers it. `fake:fixture` runs offline for tests.
 
-Turn it on with **Live** in the app's popover, or headless with `app/build/freefall-client connect --target-app FixtureApp --mode background --live`. `freefall bench live` compares Live mode with the planner loop on `FixtureApp`. It reports the runs, success rate, and median and p95 latencies. For the first action it also splits the time into capture to model response, model response to input posted, and posted to result back. Add `--clients headless,overlay` to run the same requests with the companion overlay the app shows. Every run, failures included, goes to `results.json`.
+Turn on realtime mode with **Live** in the app's popover, or headless with `app/build/freefall-client connect --target-app FixtureApp --mode background --live`. `freefall bench live` compares Live mode with the planner loop on `FixtureApp`. It reports the runs, success rate, and median and p95 latencies. For the first action it also splits the time into capture to model response, model response to input posted, and posted to result back. Add `--clients headless,overlay` to run the same requests with the companion overlay the app shows. Every run, failures included, goes to `results.json`.
 
 Live mode is a preview. Results with real models are still being measured, and the OpenAI Realtime backend has not been run against the live API yet.
+
+### Doubao Live with a pause between requests
+
+1. In **Settings > Models**, choose **Doubao** and its default Seed 2.2 Turbo model. Save your Beijing Ark key.
+2. In **Settings > Voice**, choose **Use Doubao Seed for Live**. The microphone stays closed until you turn on **Live** in the popover. Local speech recognition keeps Live off.
+3. Start in **Dry-run** with a test window. Wait for **Doubao · speak, then pause**, ask a question and pause for about 700 ms. To hear the model's `say` lines, turn on **Speak replies** and choose **On this Mac**. Headphones help prevent echoes.
+
+The brain detects speech locally and sends each complete clip to Ark for transcription and a check that you addressed the assistant. Background conversation can be uploaded and the check can make mistakes. The normal planner gets the newest screen only for accepted requests. Standard mode restrictions and confirmation settings apply. The configured decision model may also receive task context and images.
+
+New speech interrupts unfinished work from the previous voice request. Already posted actions cannot be undone. If you press Stop while speaking, pause before your next request. The rest of the interrupted phrase and any clip that hits 30 seconds are discarded through the next pause. Press Esc twice to stop and close Live. Changing the mode or shared app ends Doubao Live. Turn it back on when ready.
+
+For a brain you start yourself, set both choices in your own `~/.config/freefall/config.toml` and restart the brain. A planner choice alone does not authorize a separate client's Live model.
+
+```toml
+provider = "ark:doubao-seed-2-2-turbo-261215"
+live_provider = "ark:doubao-seed-2-2-turbo-261215"
+```
+
+A v1 microphone client can then omit the provider from `live.start` to use that Live default. The realtime tool benchmark does not measure clip-based voice.
 
 ## The macOS app
 
@@ -350,9 +369,21 @@ Run `freefall serve` with the app connected and the MCP server drives the app th
 | `gemini-live:<model>` | Gemini Live API (audio and frames in) |
 | `gemini-computer-use:<model>` | Gemini Computer Use, actions converted to commands |
 | `openrouter:<model id>` | any model on OpenRouter, e.g. `openrouter:anthropic/claude-haiku-5.5` |
+| `ark:<model>` | Doubao Seed via Volcengine Ark (Beijing), e.g. `ark:doubao-seed-2-2-turbo-261215`. Requires `ARK_API_KEY`. |
 | `deepseek:<model>` | DeepSeek Chat Completions, streamed with thinking off, e.g. `deepseek:deepseek-flash` (`deepseek-v4-pro` cannot read images) |
 | `ollama:<model>`, `lmstudio:<model>`, `vllm:<model>`, `openai-compatible:<model>` | local or self-hosted servers |
 | `chatgpt:` or `chatgpt:<model>` | your ChatGPT plan, no API key: runs the Codex CLI you installed and signed in with (`codex login`), locked down (no shell, apps, web search or MCP servers, read-only, ephemeral) to one tool that returns command lines. In the app: Settings > Models > Use my ChatGPT plan |
+
+**Doubao in mainland China.** Choose **Doubao** under Configure manually during setup or in Settings > Models. By default, setup checks the key against the [Beijing model list](https://docs.volcengine.com/docs/ark/models-api?lang=en) without sending a prompt. If you set a custom Ark base URL, the check follows the same gateway settings as the planner. Use a Beijing Ark key with access to [Seed 2.2 Turbo](https://console.volcengine.com/ark/region:cn-beijing/model/detail?name=doubao-seed-2-2-turbo). Ark receives screenshots and task context. With this exact Seed model, an Ark key and no OpenAI key, the app and `freefall serve` also use Seed for push-to-talk recordings if you have not configured speech recognition. An explicit `stt` choice in the config, `FREEFALL_STT` or `--stt` takes precedence, even if it matches the default. Other Ark models and custom endpoint IDs do not automatically receive recordings. The [Ark Responses API](https://docs.volcengine.com/docs/ark/audio-understanding?lang=zh) takes audio clips and returns text. For hands-free voice, enable [Doubao Live](#doubao-live-with-a-pause-between-requests) separately.
+
+For safety checks and verification with the same key, select `structured:ark:doubao-seed-2-2-turbo-261215`. Freefall requests [JSON output](https://console.volcengine.com/ark/region%3Acn-beijing/docs/responses-api-structured-output) for these decisions. It checks the final text against the streamed chunks before accepting a decision or transcript. Planning still streams command lines as they arrive.
+
+For the CLI, set `ARK_API_KEY` in your shell and try a dry run on a non-sensitive screen. To send microphone audio to Ark, replace `--text ...` with `--stt "$model" --voice`. The CLI can send partial clips as you speak.
+
+```bash
+model=ark:doubao-seed-2-2-turbo-261215
+freefall run --dry-run --provider "$model" --decider "structured:$model" --text "Locate the search box"
+```
 
 Decision models (`--decider`): `openai:gpt-6-luna` (OpenAI Decisions API), `structured:<provider string>` (JSON answers from any provider above), `jev` (TypeSafe), `jev:openrouter:typesafe/jev-1.14` (Jev through OpenRouter's Decisions API, same OpenRouter key as the planner), `nemotron` (NVIDIA Nemotron 3.5 Decision 8B on your own vLLM or SGLang server, no key, text only: frames are not sent, the safety gate keeps its offline check as a floor, a malformed or empty reply asks instead of running, and Live mode's `check` tool and MCP `decide` do not work; `FREEFALL_NEMOTRON_BASE_URL`, default `http://127.0.0.1:8000/v1`), `local` (offline heuristics, used when no key is set).
 
@@ -451,8 +482,10 @@ While Freefall runs, it streams your screen to the model you pick, like other sc
 
 | Who gets it | What | How often |
 |---|---|---|
-| Your model (OpenRouter, OpenAI, Anthropic, Google, DeepSeek) | Newest frame, task, accessibility text, your notes for the app in use | Once per planning turn |
-| Live model (Google by default, or OpenAI) | Voice and screen | While Live is on: about 1 frame a second while you talk |
+| Your model (OpenRouter, OpenAI, Anthropic, Google, DeepSeek, Doubao) | Newest frame, task, accessibility text, your notes for the app in use | Once per planning turn |
+| Realtime Live model (Google by default, or OpenAI) | Voice and screen | While Live is on: about 1 frame a second while you talk |
+| Volcengine Ark with Doubao Live enabled | Voice clips, then the normal planner inputs for accepted requests | After each speech segment, including possible background speech |
+| Volcengine Ark with Doubao push to talk | A WAV clip | Per push to talk |
 | DeepSeek, if it is your model, no OpenAI key is saved and no speech model on this Mac is selected | Push-to-talk audio | Per push to talk |
 | OpenAI, if its key is saved | Push-to-talk audio, unless a speech model on this Mac is selected; the action and frame for the safety check | Per push to talk; per click or typed text |
 

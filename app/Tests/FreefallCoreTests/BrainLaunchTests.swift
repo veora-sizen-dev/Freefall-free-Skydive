@@ -11,9 +11,19 @@ import Testing
         #expect(BrainLaunch.spec(provider: "Demo", model: "") == "fake:demo")
         #expect(BrainLaunch.spec(provider: "openai", model: "gpt-6-luna") == "openai:gpt-6-luna")
         #expect(BrainLaunch.keyAccounts == ["OPENROUTER_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY",
-                                            "DEEPSEEK_API_KEY"])
+                                            "ARK_API_KEY", "DEEPSEEK_API_KEY"])
         #expect(BrainLaunch.spec(provider: "DeepSeek", model: "") == "deepseek:deepseek-flash")
         #expect(BrainLaunch.provider(named: "Demo").keyAccount == nil)
+    }
+
+    @Test func doubaoNamesTheRecipientAndOnlyAddsItsKeyWhenSelected() {
+        #expect(BrainLaunch.spec(provider: "Doubao", model: "") == "ark:doubao-seed-2-2-turbo-261215")
+        let keys = BrainLaunch.brainKeyAccounts(provider: "Doubao", liveProvider: "gemini-live:x")
+        #expect(keys.contains("ARK_API_KEY"))
+        #expect(!BrainLaunch.brainKeyAccounts(provider: "Local", liveProvider: "gemini-live:x").contains("ARK_API_KEY"))
+        let recipients = Disclosure.recipients(provider: "Doubao", liveProvider: nil, openAIKey: false)
+        #expect(recipients == ["Volcengine Ark (Doubao)"])
+        #expect(!Disclosure.Consent(accepted: ["OpenAI"]).covers(recipients))
     }
 
     @Test func brainGetsTheSelectedProvidersKeyNotEveryKey() {

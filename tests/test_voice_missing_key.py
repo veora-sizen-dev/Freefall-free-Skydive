@@ -17,7 +17,7 @@ from freefall.audio.stt import make_stt, missing_key
 from freefall.cli import _voice_start
 from freefall.config import Config
 
-KEY_ENVS = ("GEMINI_API_KEY", "GOOGLE_API_KEY", "OPENAI_API_KEY", "GROQ_API_KEY", "DEEPSEEK_API_KEY")
+KEY_ENVS = ("GEMINI_API_KEY", "GOOGLE_API_KEY", "OPENAI_API_KEY", "GROQ_API_KEY", "DEEPSEEK_API_KEY", "ARK_API_KEY")
 
 
 @pytest.fixture
@@ -42,14 +42,17 @@ def test_a_set_key_is_not_missing(no_keys, monkeypatch):
     assert not missing_key(make_stt("gemini:gemini-3.5-flash-lite", Config()))
 
 
-def test_voice_without_a_key_refuses_before_recording(no_keys, monkeypatch):
+@pytest.mark.parametrize(
+    ("spec", "key"), [("gemini:gemini-3.5-flash-lite", "GEMINI_API_KEY"), ("ark:seed", "ARK_API_KEY")]
+)
+def test_voice_without_a_key_refuses_before_recording(no_keys, monkeypatch, spec, key):
     def no_microphone(*args, **kwargs):
         raise AssertionError("the microphone was opened without a speech-to-text key")
 
     monkeypatch.setattr(audio, "mic_chunks", no_microphone)
     args = SimpleNamespace(voice=True, voice_file=None)
-    cfg = Config(stt="gemini:gemini-3.5-flash-lite")
+    cfg = Config(stt=spec)
     with pytest.raises(SystemExit) as exc:
         asyncio.run(_voice_start(args, cfg, None, SimpleNamespace(), lambda _: None))
     msg = str(exc.value)
-    assert "GEMINI_API_KEY" in msg and "nothing was recorded" in msg
+    assert key in msg and "nothing was recorded" in msg

@@ -221,6 +221,22 @@ final class FakeSink: PCMSink {
         #expect(fake.spoken.isEmpty)
     }
 
+    @MainActor @Test func doubaoUsesOptedInLocalSpeechAndInterruptsItOnNewSpeech() {
+        let s = ClientSession(config: SessionConfig())
+        let fake = FakeSpeech()
+        s.speaker = fake
+        s.handle(Envelope(type: EventType.liveState, ts: 0, data: ["on": true, "provider": .string(LiveProviders.doubao)]))
+        s.handle(sayEnvelope("silent"))
+        #expect(fake.spoken.isEmpty)
+        s.speakLive = true
+        s.handle(sayEnvelope("在左边"))
+        #expect(fake.spoken == ["在左边"])
+        s.handle(Envelope(type: EventType.liveActivity, ts: 0, data: ["who": "user", "active": true, "interrupted": true]))
+        #expect(fake.stops == 1)
+        s.handle(Envelope(type: EventType.liveState, ts: 0, data: ["on": false]))
+        #expect(fake.stops == 2)
+    }
+
     // MARK: Cloud voice, streamed
 
     /// A fetch that yields `chunks` one by one, waiting `gap` between them.

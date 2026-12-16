@@ -238,6 +238,16 @@ struct SettingsView: View {
 
     var safety: some View { Form { safetySection } }
 
+    var captureNote: String {
+        if state.captureMode == .app {
+            return "Only that app's windows are sent; everything else is blacked out, and Freefall reads and acts in that app only."
+        }
+        if state.usesDoubaoLive {
+            return "A shared frame can include every visible window on the active display. Doubao Live sends a voice clip to Volcengine Ark after you pause. It also sends the current screen and app text for accepted requests."
+        }
+        return "Every window on the display you are using streams to the model while Freefall runs, plus your voice and the text of the app you are using."
+    }
+
     var privacy: some View {
         Form {
             Section(header: FormHeader("What leaves your Mac")) {
@@ -252,10 +262,7 @@ struct SettingsView: View {
                     }
                 }
                 Text(state.sendingText + ".").font(T.callout).foregroundStyle(P.ink2)
-                Text(state.captureMode == .screen
-                     ? "Every window on the display you are using streams to the model while Freefall runs, plus your voice and the text of the app you are using."
-                     : "Only that app's windows are sent; everything else is blacked out, and Freefall reads and acts in that app only.")
-                    .font(T.callout).foregroundStyle(P.ink2)
+                Text(captureNote).font(T.callout).foregroundStyle(P.ink2)
                 if state.companion.memoryEnabled {
                     Text(state.shownRecipients.isEmpty ? Disclosure.memoryLocal : Disclosure.memorySent)
                         .font(T.callout).foregroundStyle(P.ink2)
@@ -362,7 +369,7 @@ struct SettingsView: View {
                 Toggle(isOn: Binding(get: { state.voiceLocal }, set: { on in state.setVoiceLocal(on) })) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Voice stays on this Mac")
-                        Text("Your speech is turned into text by a Whisper server on this Mac (\(BrainLaunch.Voice.localURL)), never sent to a cloud service. The text of your request still goes to the model you picked. Live mode stays off while this is on, because it streams your voice to its model. Set up the server once: the README section Voice that stays on your Mac.")
+                        Text("Your speech is turned into text by a Whisper server on this Mac (\(BrainLaunch.Voice.localURL)), never sent to a cloud service. The text of your request still goes to the model you picked. Live mode stays off while this is on. \(state.liveAudioNote) Set up the server once: the README section Voice that stays on your Mac.")
                             .font(T.callout).foregroundStyle(P.ink2)
                     }
                 }
@@ -374,6 +381,18 @@ struct SettingsView: View {
                 }
                 Text("The language you speak. It goes to speech to text and tells the model how to read your request. Applies to the brain Freefall starts.")
                     .font(T.callout).foregroundStyle(P.ink2)
+            }
+            if state.providerSpec == LiveProviders.doubao {
+                Section(header: FormHeader("Live with Doubao")) {
+                    Toggle("Use Doubao Seed for Live", isOn: Binding(get: { state.doubaoLive }, set: { on in
+                        state.doubaoLive = on
+                        state.brainSettingsChanged()
+                    }))
+                    .disabled(state.live || state.wantsLive || state.listening || state.current != nil
+                               || state.voiceKeptLocal || state.voiceStaysLocal || state.status == .connecting)
+                    Text("Turn on Live in the popover to start. After a pause, Freefall sends a voice clip to Volcengine Ark. For a request, it sends the current screen to the same model. Speak again to interrupt. For spoken replies, choose On this Mac.")
+                        .font(T.callout).foregroundStyle(P.ink2)
+                }
             }
             SpeechRecognitionSection(state: state)
             Section(header: FormHeader("Spoken replies")) {

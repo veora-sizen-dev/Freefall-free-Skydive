@@ -124,10 +124,9 @@ class StructuredDecider:
             ],
         }
         messages = [Message("system", _PROMPT), Message("user", json.dumps(payload))]
-        chunks = [
-            chunk
-            async for chunk in self.provider.stream(messages, images=images, max_tokens=max(800, 128 * len(questions)))
-        ]
+        # Use native JSON output where available, then validate every answer as usual.
+        stream = getattr(self.provider, "stream_json", self.provider.stream)
+        chunks = [chunk async for chunk in stream(messages, images=images, max_tokens=max(800, 128 * len(questions)))]
         raw = "".join(chunks).strip()
         if raw.startswith("```") and raw.endswith("```"):
             raw = raw[3:-3].removeprefix("json").strip()
