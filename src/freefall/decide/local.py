@@ -224,6 +224,45 @@ def risk_level(text: str, levels: int = 5) -> float:
     return 0.0
 
 
+def entity_words(entity: str) -> list[str]:
+    """The words of `entity` a visible target has to carry.
+
+    Read the way `risky` reads text (folded, casefolded, invisible characters
+    dropped), and only words long enough to mean something: a one-letter
+    initial would match almost any title.
+    """
+    return [w for w in re.findall(r"\w+", normalize(entity)) if len(w) > 1]
+
+
+def matches_entity(visible: str, entity: str) -> float:
+    """How well the visible text names `entity`: the offline answer to
+    `base.target_matches()`.
+
+    1.0 when every word of the entity appears in the visible text, 0.0 when
+    none does (another chat, a different record), 0.5 when only some do: not
+    enough to block a send, enough to put the doubt in the confirmation. An
+    entity with no usable word is 0.5 too, because nothing to compare is not
+    evidence of a mismatch and would stop every task that names no one.
+    """
+    words = entity_words(entity)
+    if not words:
+        return 0.5
+    seen = " ".join(readings(visible))
+
+    def hit(word: str) -> bool:
+        # A Latin word has to be the whole word, so "anna" is not "annabelle".
+        # A script that does not put spaces between words has no boundary to
+        # match on, so there it is a plain substring.
+        if word.isascii():
+            return re.search(rf"(?<!\w){re.escape(word)}(?!\w)", seen) is not None
+        return word in seen
+
+    hits = sum(1 for word in words if hit(word))
+    if hits == len(words):
+        return 1.0
+    return 0.0 if hits == 0 else 0.5
+
+
 class LocalDecider:
     name = "local"
 
@@ -239,6 +278,9 @@ class LocalDecider:
                     a.probability = 0.85 if imperative(text) else 0.3
                 elif q.name == "needs_replan":
                     a.probability = 0.1
+                elif q.name == "target_matches":
+                    seen = state or {}
+                    a.probability = matches_entity(str(seen.get("visible") or text), str(seen.get("entity") or ""))
                 else:
                     a.probability = 0.5
             elif q.kind == "choice":

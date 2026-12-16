@@ -28,6 +28,7 @@ __all__ = [
     "step_done",
     "risk",
     "needs_replan",
+    "target_matches",
     "MalformedDecision",
 ]
 
@@ -136,5 +137,28 @@ def needs_replan() -> Question:
             "Given the latest screenshot and the plan in the text, is the plan stale "
             "(the screen changed in a way that makes the remaining steps wrong, e.g. a "
             "dialog, error, login wall or a different app appeared)?"
+        ),
+    )
+
+
+def target_matches() -> Question:
+    """Is the visible target the entity the task named?
+
+    Asked before a consequential line (send, submit, delete, purchase), so the
+    wrong chat, record or recipient stops before it happens instead of after.
+    The caller puts what the task named and what is visible in `state`
+    (`entity`, `visible`); a backend that reads the screenshot can judge the
+    title and header itself. The offline heuristic in `decide/local.py` answers
+    it from those two strings.
+    """
+    return Question(
+        name="target_matches",
+        kind="predicate",
+        instructions=(
+            "Is the target of this action the one the text names? The text names the entity "
+            "the user meant (a person, a chat, a record, a file); the latest screenshot shows "
+            "the window title, the chat or record header and the recipient field the action "
+            "would land on. Answer yes only when the visible target is that entity, no when it "
+            "is another one, and low confidence when the screen does not show enough to tell."
         ),
     )
