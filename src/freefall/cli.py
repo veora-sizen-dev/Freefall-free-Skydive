@@ -1686,13 +1686,69 @@ def cmd_mcp(args):
     run(args.http)
 
 
-def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+def _prepare_output() -> None:
+    """Make the console streams survive what a terminal can do to a print.
+
+    A code page that cannot encode the line used to raise UnicodeEncodeError
+    out of a plain `print`, which ended the command in a traceback: the user
+    asked for a status report and got a stack instead. Backslash escapes keep
+    the line readable and the command alive. A stream that is not text (or is
+    already closed) has nothing to reconfigure.
+    """
+    for stream in (sys.stdout, sys.stderr):
+        if stream is None:
+            continue
+        try:
+            stream.reconfigure(errors="backslashreplace")
+        except (AttributeError, OSError, ValueError):
+            continue
+
+
+def _finish_output() -> None:
+    """Flush what was printed, and leave the shell without a traceback when the
+    reader is gone. A `print` does not fail at the write: the line lands in the
+    buffer, and the missing pipe is discovered at the flush, or at exit where
+    the interpreter can only say "Exception ignored"."""
+    for stream in (sys.stdout, sys.stderr):
+        if stream is None:
+            continue
+        try:
+            stream.flush()
+        except BrokenPipeError:
+            _silence_stdout()
+            return
+
+
+def _silence_stdout() -> None:
+    """Point stdout at /dev/null after the reader went away, so the flush the
+    interpreter does on the way out cannot raise a second time."""
     try:
+        null = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(null, sys.stdout.fileno())
+        os.close(null)
+    except (AttributeError, OSError, ValueError):
+        pass
+
+
+def main(argv: list[str] | None = None) -> int:
+    _prepare_output()
+    try:
+        args = build_parser().parse_args(argv)
         return int(args.func(args) or 0)
     except ConfigError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
+    except BrokenPipeError:
+        # The reader went away (`freefall doctor | head -3`). Nothing is left
+        # to say to it, and a traceback on stderr is noise the user did not
+        # ask for; 141 is the status a shell reports for SIGPIPE.
+        _silence_stdout()
+        return 141
+    except KeyboardInterrupt:
+        print("\nstopped (Ctrl-C)", file=sys.stderr)
+        return 130
+    finally:
+        _finish_output()
 
 
 if __name__ == "__main__":
