@@ -268,6 +268,8 @@ class Session:
         # Unlike held, Paused and Listening keep it: the terminal keeps the line.
         self.typed_line = TypedLine()
         self.status = "Listening"
+        # MCP decide calls in flight that show a Thinking a question put up (call).
+        self.thinking_questions = set()
         self.fresh_after = None
         self.capture = None
         self.transcription = None
@@ -1574,18 +1576,30 @@ class Session:
             case "decide":
                 # The newest frames go to the decider's model: the menu bar
                 # shows Thinking meanwhile, not idle (#108). A running task
-                # keeps its own label.
+                # keeps its own label. Overlapping questions share one
+                # Thinking: the last of them to end takes it down.
+                question = object()
                 before = self.status
+                if before == "Thinking" and self.thinking_questions:
+                    before = "Listening"
                 thinking = before == "Listening"
                 if thinking:
-                    await self.label("Thinking")
+                    # Registered before the label is sent, so a question that
+                    # starts during that send joins this Thinking.
+                    self.thinking_questions.add(question)
                 try:
+                    if thinking:
+                        await self.label("Thinking")
                     answers = await get_decider(self.cfg.decider, self.cfg).decide(
                         [Question(**q) for q in args["questions"]],
                         images=self.ring.latest(),
                     )
                 finally:
-                    if thinking and self.status == "Thinking":
+                    self.thinking_questions.discard(question)
+                    # A running task may show its own Thinking, and every job
+                    # sets its own label when it ends. A Live turn shows none.
+                    job_running = self.job is not None and not self.job.done()
+                    if thinking and self.status == "Thinking" and not self.thinking_questions and not job_running:
                         await self.label(before)
                 return [asdict(a) for a in answers]
             case _:
