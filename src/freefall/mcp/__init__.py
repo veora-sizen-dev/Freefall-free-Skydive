@@ -13,7 +13,7 @@ from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.server import Settings
 from mcp.types import ImageContent, TextContent
 from starlette.responses import Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from ..config import load_config
 from ..server import Session, socket_path
@@ -51,6 +51,19 @@ class Decision(BaseModel):
     instructions: str
     options: list[str] | None = None
     levels: int | None = Field(None, ge=2, le=10)
+
+    @model_validator(mode="after")
+    def _needs_the_fields_its_kind_uses(self):
+        """A choice needs options and a score needs levels. Without them the
+        decider answers a question that was never asked: the local decider
+        reads `options or []` and returns an empty choice, and a score question
+        with no levels has no range to answer in. Refuse here, where the model
+        that wrote the call can still fix it."""
+        if self.kind == "choice" and not self.options:
+            raise ValueError("a choice question needs options (two or more)")
+        if self.kind == "score" and self.levels is None:
+            raise ValueError("a score question needs levels (2 to 10)")
+        return self
 
 
 class Bridge:
@@ -150,13 +163,21 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
         decider: str | None = None,
     ) -> dict:
         """Start a task in `mode`, or in the app's current mode (Background by default; dry-run
-        without the app). Poll freefall_task_status with task_id. Drive needs explicit app consent."""
+        without the app). The record it returns carries the task's `task_id`: poll
+        freefall_task_status with that number as `id` (the canonical parameter name; `task_id` is
+        accepted too). Drive needs explicit app consent."""
         return await bridge.call("run_task", text=text, mode=mode, provider=provider, decider=decider)
 
     @m.tool()
-    async def freefall_task_status(id: int) -> dict:
-        """Look up one task by numeric ID, including notes and completion state. An ID from
-        before the app reconnected is an unknown task, never another one."""
+    async def freefall_task_status(id: int | None = None, task_id: int | None = None) -> dict:
+        """Look up one task by numeric ID, including notes and completion state. Pass the id that
+        freefall_run_task returned: `id` is the canonical parameter name, and `task_id` (the name
+        the record itself uses) is accepted for the same number. An ID from before the app
+        reconnected is an unknown task, never another one."""
+        if id is None:
+            id = task_id
+        if id is None:
+            raise ValueError("pass the task's number: freefall_task_status(id=...) or (task_id=...)")
         return await bridge.call("task_status", id=id)
 
     @m.tool()
@@ -166,7 +187,10 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
 
     @m.tool()
     async def freefall_act(lines: list[str]) -> list[str]:
-        """Run validated command lines in order through safety in the current mode. Coordinates are JPEG pixels."""
+        """Run validated command lines in order through safety in the current mode. Coordinates are
+        JPEG pixels. The batch stops at the first line that is refused, fails or is interrupted,
+        and the result has one entry per line you sent: a `(skipped: ...)` entry means that line
+        did not run, and its reason says why the batch stopped."""
         return await bridge.call("act", lines=lines)
 
     @m.tool()
