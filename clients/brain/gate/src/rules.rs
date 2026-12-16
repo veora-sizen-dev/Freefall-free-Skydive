@@ -277,7 +277,8 @@ impl Rules {
         }
     }
 
-    fn safe_combos(&self) -> &'static [&'static [&'static str]] {
+    /// Combinations that cannot send, delete or buy, on this platform.
+    pub fn safe_combos(&self) -> &'static [&'static [&'static str]] {
         if self.pc() { WINDOWS_SAFE_COMBOS } else { SAFE_COMBOS }
     }
 

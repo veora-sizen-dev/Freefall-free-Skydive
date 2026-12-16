@@ -24,11 +24,15 @@ freefall-lines = { path = "brain/lines" }
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.157"
 # Plain ws:// to a loopback brain; no TLS stack until a remote brain is supported.
+# base64 for audio on the host's pipe (tungstenite already depends on it).
+data-encoding = "=2.11.1"
 tungstenite = { version = "=0.30.0", default-features = false, features = ["handshake"] }
 # The brain's deny patterns: regex for the linear-time parts, fancy-regex for
 # the look-around and possessive groups the Python patterns use (backtracking
 # like Python's re, with a backtrack limit; an exceeded limit denies).
 regex = { version = "=1.13.2", default-features = false, features = ["std", "unicode", "perf"] }
+# NFKC/NFD for the client's own risk words (styled or accented letters).
+unicode-normalization = "=0.1.25"
 fancy-regex = { version = "=0.20.2", default-features = false, features = ["std", "unicode", "perf"] }
 
 [profile.release]

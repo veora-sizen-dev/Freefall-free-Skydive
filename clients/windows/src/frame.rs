@@ -50,6 +50,23 @@ impl Bgra {
     }
 }
 
+/// Paint `rects` (global pixels) black in an image whose top-left pixel is at
+/// `origin`: windows of apps the user excluded, before anything is encoded.
+pub fn black_out(img: &mut Bgra, origin: [f64; 2], rects: &[[f64; 4]]) {
+    for r in rects {
+        let local = [r[0] - origin[0], r[1] - origin[1], r[2], r[3]];
+        let Some([x, y, w, h]) = clamp_rect(local, img.width, img.height) else {
+            continue;
+        };
+        for row in y..y + h {
+            let start = (row as usize * img.width as usize + x as usize) * 4;
+            for px in img.data[start..start + w as usize * 4].chunks_exact_mut(4) {
+                px.copy_from_slice(&[0, 0, 0, 255]);
+            }
+        }
+    }
+}
+
 fn clamp_rect(r: [f64; 4], w: u32, h: u32) -> Option<[u32; 4]> {
     let x0 = r[0].floor().max(0.0) as i64;
     let y0 = r[1].floor().max(0.0) as i64;
@@ -184,6 +201,23 @@ pub fn to_bgr24(src: &Bgra) -> (u32, Vec<u8>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn excluded_windows_are_black_and_the_rest_is_untouched() {
+        let mut img = Bgra {
+            width: 4,
+            height: 4,
+            data: vec![200; 64],
+        };
+        // Global rect partly off the image: only the overlap is painted.
+        black_out(&mut img, [100.0, 50.0], &[[102.0, 48.0, 50.0, 4.0]]);
+        for y in 0..4 {
+            for x in 0..4 {
+                let black = x >= 2 && y < 2;
+                assert_eq!(img.px(x, y)[0] == 0, black, "{x},{y}");
+            }
+        }
+    }
 
     #[test]
     fn empty_capture_frames_have_no_pixels() {

@@ -193,6 +193,11 @@ pub struct SessionCreate {
     /// macos, windows or linux; absent: the brain assumes its own OS.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub platform: Option<String>,
+    /// Single-use nonce and HMAC proof of the app that started the brain.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_nonce: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_proof: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -324,6 +329,12 @@ pub struct SessionCreated {
     pub provider: Option<String>,
     #[serde(default)]
     pub decider: Option<String>,
+    /// Speech-to-text runs on this machine.
+    #[serde(default)]
+    pub voice_local: Option<bool>,
+    /// The brain's proof that it holds the owner token.
+    #[serde(default)]
+    pub owner_proof: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]

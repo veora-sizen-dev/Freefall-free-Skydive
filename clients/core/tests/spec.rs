@@ -88,6 +88,8 @@ fn client_payloads_fit_the_spec() {
         &s,
         "SessionCreate",
         &SessionCreate {
+            owner_nonce: Some("a".repeat(32)),
+            owner_proof: Some("0".repeat(64)),
             client: "freefall-windows/0.1".into(),
             displays: vec![display],
             modes: vec![Mode::DryRun, Mode::Background],

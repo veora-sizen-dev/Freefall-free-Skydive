@@ -2,7 +2,8 @@
 //! (no title bar, so its accessibility tree holds only these controls) with
 //! a Name field, a Password field holding a known secret, and a button.
 //! It prints `ready pid=N` once shown, `pressed name=TEXT` on every press of
-//! the button, and exits by itself after two minutes.
+//! the button, `deleted` when its "Delete everything" button is pressed (it
+//! deletes nothing), and exits by itself after two minutes.
 
 #[cfg(not(windows))]
 fn main() {
@@ -36,6 +37,7 @@ mod app {
     pub const NAME_ID: i32 = 1;
     pub const PASSWORD_ID: i32 = 2;
     pub const BUTTON_ID: i32 = 3;
+    pub const DELETE_ID: i32 = 4;
     /// The fixture's secret: the test checks it never leaves the client.
     pub const SECRET: &str = "fixture-secret-7f3a";
     const LIFETIME_MS: u32 = 120_000;
@@ -58,6 +60,13 @@ mod app {
                 if (wparam.0 & 0xFFFF) as i32 == BUTTON_ID && ((wparam.0 >> 16) & 0xFFFF) as u32 == BN_CLICKED =>
             {
                 println!("pressed name={}", text(hwnd, NAME_ID));
+                let _ = std::io::stdout().flush();
+                LRESULT(0)
+            }
+            WM_COMMAND
+                if (wparam.0 & 0xFFFF) as i32 == DELETE_ID && ((wparam.0 >> 16) & 0xFFFF) as u32 == BN_CLICKED =>
+            {
+                println!("deleted");
                 let _ = std::io::stdout().flush();
                 LRESULT(0)
             }
@@ -160,6 +169,14 @@ mod app {
                 WS_TABSTOP.0 | BS_PUSHBUTTON as u32,
                 BUTTON_ID,
                 [100, 110, 140, 34],
+            )?;
+            child(
+                hwnd,
+                w!("BUTTON"),
+                w!("Delete everything"),
+                WS_TABSTOP.0 | BS_PUSHBUTTON as u32,
+                DELETE_ID,
+                [250, 110, 150, 34],
             )?;
             let _ = ShowWindow(hwnd, SW_SHOW);
             SetTimer(Some(hwnd), 1, LIFETIME_MS, None);

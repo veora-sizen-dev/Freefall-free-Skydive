@@ -138,6 +138,32 @@ pub fn paint_order(windows: &[(isize, WindowInfo)], binding: TargetBinding) -> V
         .collect()
 }
 
+/// Extra pixels around an excluded window: its shadow, and a small move
+/// between the capture and the window list.
+pub const HIDE_PADDING: f64 = 24.0;
+
+/// Where windows of excluded programs are. A window whose program cannot be
+/// read counts as excluded, so an unknown one is hidden, not shown.
+pub fn hidden_rects(raws: &[RawWindow], excluded: &[String], image: &dyn Fn(u32) -> Option<String>) -> Vec<[f64; 4]> {
+    if excluded.is_empty() {
+        return Vec::new();
+    }
+    raws.iter()
+        .filter(|w| w.on_screen())
+        .filter(|w| image(owner(w).0).is_none_or(|p| excluded.iter().any(|n| exe_matches(&p, n))))
+        .map(|w| {
+            let [x, y, wd, h] = w.rect();
+            let p = HIDE_PADDING;
+            [x - p, y - p, wd + 2.0 * p, h + 2.0 * p]
+        })
+        .collect()
+}
+
+/// The program's file name from its image path: "notepad.exe".
+pub fn file_name(image_path: &str) -> String {
+    image_path.rsplit(['\\', '/']).next().unwrap_or(image_path).to_string()
+}
+
 /// The first non-null window of `candidates` (focus, caret, active), else
 /// `fallback` (the target's topmost window). Background keys go there.
 pub fn first_window(candidates: &[isize], fallback: isize) -> isize {
@@ -224,6 +250,25 @@ mod tests {
             bounds,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn excluded_and_unreadable_programs_are_hidden() {
+        let raws = [
+            raw(1, 10, [100, 100, 200, 200]),
+            raw(2, 20, [0, 0, 50, 50]),
+            raw(3, 30, [5, 5, 9, 9]),
+        ];
+        let image = |pid: u32| match pid {
+            10 => Some("C:\\Apps\\Vault.exe".to_string()),
+            20 => Some("C:\\Windows\\notepad.exe".to_string()),
+            _ => None,
+        };
+        let hidden = hidden_rects(&raws, &["vault".into()], &image);
+        assert_eq!(hidden.len(), 2, "the excluded app and the unreadable one: {hidden:?}");
+        assert_eq!(hidden[0], [76.0, 76.0, 148.0, 148.0]);
+        assert!(hidden_rects(&raws, &[], &image).is_empty());
+        assert_eq!(file_name("C:\\Apps\\Vault.exe"), "Vault.exe");
     }
 
     #[test]

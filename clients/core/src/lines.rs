@@ -225,6 +225,11 @@ fn combo(rest: &str) -> Result<Vec<String>, String> {
     Ok(keys)
 }
 
+/// A line that draws on the overlay; it never posts input.
+pub fn is_draw(verb: &str) -> bool {
+    freefall_lines::draw::is_draw_verb(&freefall_lines::draw::alias(verb))
+}
+
 /// Other names the brain accepts for a verb and sends on unchanged.
 fn canonical(verb: &str) -> &str {
     match verb {
@@ -336,6 +341,7 @@ pub fn parse(line: &str) -> Result<Line, String> {
             Line::Open { target }
         }
         "inspect" | "say" | "done" | "note" | "task" | "point" => Line::NoInput { verb: verb.into() },
+        v if is_draw(v) => Line::NoInput { verb: v.into() },
         "" => return Err("empty line".into()),
         other => return Err(format!("unknown verb {other}")),
     })

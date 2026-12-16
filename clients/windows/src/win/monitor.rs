@@ -13,8 +13,9 @@ use windows::Win32::Foundation::{HINSTANCE, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, GetMessageW, HC_ACTION, KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT, PostThreadMessageW,
-    SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_QUIT,
+    CallNextHookEx, DispatchMessageW, GetMessageW, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT,
+    PostThreadMessageW, SetTimer, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL,
+    WH_MOUSE_LL, WM_QUIT, WM_TIMER,
 };
 
 use crate::hooks::{self, Pumped};
@@ -77,6 +78,38 @@ unsafe extern "system" fn mouse(code: i32, wparam: WPARAM, lparam: LPARAM) -> LR
     unsafe { CallNextHookEx(None, code, wparam, lparam) }
 }
 
+/// Both hooks, or none.
+///
+/// # Safety
+/// Call it on the thread that runs the message loop.
+unsafe fn install() -> Option<[HHOOK; 2]> {
+    // SAFETY: the callbacks above live as long as the program.
+    unsafe {
+        let module = GetModuleHandleW(None).ok().map(|m| HINSTANCE(m.0));
+        let kb = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard), module, 0).ok()?;
+        match SetWindowsHookExW(WH_MOUSE_LL, Some(mouse), module, 0) {
+            Ok(ms) => Some([kb, ms]),
+            Err(_) => {
+                let _ = UnhookWindowsHookEx(kb);
+                None
+            }
+        }
+    }
+}
+
+/// # Safety
+/// Call it on the thread that installed them.
+unsafe fn remove(hooks: [HHOOK; 2]) {
+    for h in hooks {
+        // SAFETY: a hook of this thread. It fails if Windows already dropped it.
+        let _ = unsafe { UnhookWindowsHookEx(h) };
+    }
+}
+
+/// Windows drops a slow hook without telling anyone, and then Esc twice would
+/// do nothing. So both are put in again this often.
+const REINSTALL_MS: u32 = 2000;
+
 pub struct Monitor {
     rx: Receiver<UserEvent>,
     thread: u32,
@@ -96,26 +129,30 @@ impl Monitor {
                 // SAFETY: hooks are installed and removed on this thread, which
                 // runs the message loop they need.
                 unsafe {
-                    let module = GetModuleHandleW(None).ok().map(|m| HINSTANCE(m.0));
-                    let kb = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard), module, 0);
-                    let ms = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse), module, 0);
-                    let (kb, ms) = match (kb, ms) {
-                        (Ok(kb), Ok(ms)) => (kb, ms),
-                        (kb, ms) => {
-                            if let Ok(h) = kb {
-                                let _ = UnhookWindowsHookEx(h);
-                            }
-                            if let Ok(h) = ms {
-                                let _ = UnhookWindowsHookEx(h);
-                            }
-                            let _ = ready_tx.send(Err("monitor: cannot install the low-level hooks".into()));
-                            return;
-                        }
+                    let Some(mut hooks) = install() else {
+                        let _ = ready_tx.send(Err("monitor: cannot install the low-level hooks".into()));
+                        return;
                     };
+                    if SetTimer(None, 0, REINSTALL_MS, None) == 0 {
+                        remove(hooks);
+                        let _ = ready_tx.send(Err("monitor: no timer to keep the hooks alive".into()));
+                        return;
+                    }
                     let _ = ready_tx.send(Ok(GetCurrentThreadId()));
                     let mut msg = MSG::default();
                     loop {
-                        match hooks::pumped(GetMessageW(&mut msg, None, 0, 0).0) {
+                        match crate::hooks::pumped(GetMessageW(&mut msg, None, 0, 0).0) {
+                            Pumped::Message if msg.message == WM_TIMER => {
+                                // Out, then in: with both at once one Esc would count twice.
+                                remove(hooks);
+                                match install() {
+                                    Some(new) => hooks = new,
+                                    None => {
+                                        LOST.store(true, Ordering::SeqCst);
+                                        return;
+                                    }
+                                }
+                            }
                             Pumped::Message => {
                                 let _ = TranslateMessage(&msg);
                                 DispatchMessageW(&msg);
@@ -128,8 +165,7 @@ impl Monitor {
                             }
                         }
                     }
-                    let _ = UnhookWindowsHookEx(kb);
-                    let _ = UnhookWindowsHookEx(ms);
+                    remove(hooks);
                 }
             })
             .map_err(|e| format!("monitor: {e}"))?;

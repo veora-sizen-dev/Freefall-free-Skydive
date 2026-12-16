@@ -6,7 +6,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use crate::backend::{Accessibility, AxAction, Backends, Capture, Frame, Input};
+use crate::backend::{Accessibility, AxAction, Backends, Capture, Frame, Input, Seen, Spot};
 use crate::plan::{Held, PlannedEvent};
 use crate::privacy::{AxNode, CapturePlan, ProcessProbe, TargetBinding, WindowInfo};
 use crate::protocol::{AxElement, DisplayInfo, Mode};
@@ -80,10 +80,32 @@ pub struct FakeAccessibility {
     pub tree: Rc<RefCell<Vec<AxNode>>>,
     pub acted: Rc<RefCell<Vec<(String, AxAction)>>>,
     pub reads: Rc<RefCell<Vec<TargetBinding>>>,
+    /// What every point and the focus show to the client's own check. Without
+    /// names, a point shows the control of `tree` that is there.
+    pub seen: Rc<RefCell<Seen>>,
+    /// The region and frame size of the last tree: where its rects are.
+    view: Option<([f64; 4], [u32; 2])>,
 }
 
 impl Accessibility for FakeAccessibility {
-    fn tree(&mut self, target: TargetBinding, _region: [f64; 4], _frame: [u32; 2]) -> Result<Vec<AxNode>, String> {
+    fn seen(&mut self, spot: Spot, _target: Option<TargetBinding>) -> Result<Seen, String> {
+        let mut seen = self.seen.borrow().clone();
+        if let (Spot::Point(x, y), true) = (spot, seen.names.is_empty()) {
+            let (r, f) = self.view.unwrap_or(([0.0, 0.0, 1280.0, 800.0], FIXTURE_SIZE));
+            let (x, y) = ((x - r[0]) * f[0] as f64 / r[2], (y - r[1]) * f[1] as f64 / r[3]);
+            let hit = |n: &&AxNode| {
+                let [nx, ny, nw, nh] = n.rect.map(|v| v as f64);
+                x >= nx && x < nx + nw && y >= ny && y < ny + nh
+            };
+            if let Some(n) = self.tree.borrow().iter().find(hit) {
+                seen.names.extend(n.title.clone());
+                seen.password = n.secure;
+            }
+        }
+        Ok(seen)
+    }
+    fn tree(&mut self, target: TargetBinding, region: [f64; 4], frame: [u32; 2]) -> Result<Vec<AxNode>, String> {
+        self.view = Some((region, frame));
         self.reads.borrow_mut().push(target);
         Ok(self.tree.borrow().clone())
     }
@@ -108,9 +130,14 @@ pub struct FakeInput {
     /// Every release, with what it let go of.
     pub released: Rc<RefCell<Vec<Vec<String>>>>,
     pub fail_after: Rc<RefCell<Option<usize>>>,
+    pub opened: Rc<RefCell<Vec<String>>>,
 }
 
 impl Input for FakeInput {
+    fn open(&mut self, name: &str) -> Result<&'static str, String> {
+        self.opened.borrow_mut().push(name.to_string());
+        Ok("hid-events")
+    }
     fn name(&self) -> &'static str {
         "fake"
     }
@@ -180,6 +207,8 @@ pub struct FakeHandles {
     pub tree: Rc<RefCell<Vec<AxNode>>>,
     pub acted: Rc<RefCell<Vec<(String, AxAction)>>>,
     pub ax_reads: Rc<RefCell<Vec<TargetBinding>>>,
+    pub seen: Rc<RefCell<Seen>>,
+    pub opened: Rc<RefCell<Vec<String>>>,
     pub posted: Rc<RefCell<Vec<(Mode, PlannedEvent)>>>,
     pub held: Rc<RefCell<Held>>,
     pub released: Rc<RefCell<Vec<Vec<String>>>>,
@@ -208,6 +237,8 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
         tree: ax.tree.clone(),
         acted: ax.acted.clone(),
         ax_reads: ax.reads.clone(),
+        seen: ax.seen.clone(),
+        opened: input.opened.clone(),
         posted: input.posted.clone(),
         held: input.held.clone(),
         released: input.released.clone(),

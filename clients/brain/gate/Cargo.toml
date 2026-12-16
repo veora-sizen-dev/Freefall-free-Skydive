@@ -12,6 +12,7 @@ freefall-lines.workspace = true
 freefall-pycompat.workspace = true
 regex.workspace = true
 fancy-regex.workspace = true
+unicode-normalization.workspace = true
 
 [dev-dependencies]
 serde.workspace = true

@@ -1217,6 +1217,17 @@ def cmd_bench(args) -> int:
     return 0
 
 
+# ------------------------------------------------------------------------ ping
+def cmd_ping(args) -> int:
+    """One tiny text request, so an app can say whether a model and key work."""
+    from .redact import redact
+
+    cfg = _config_from_args(args)
+    ok, message = asyncio.run(_ping(cfg.provider, cfg))
+    print(json.dumps({"ok": ok, "message": redact(message)}))
+    return 0 if ok else 1
+
+
 # ---------------------------------------------------------------------- models
 def cmd_models(args) -> int:
     """Public model list of OpenRouter or Vercel AI Gateway, no key sent."""
@@ -1320,6 +1331,11 @@ def build_parser() -> argparse.ArgumentParser:
     d.add_argument("--stt", help="check this speech-to-text spec instead of the configured one (e.g. whisper-local)")
     d.add_argument("--stt-language", metavar="CODE", help=STT_LANGUAGE_HELP)
     d.set_defaults(func=cmd_doctor)
+
+    pg = sub.add_parser("ping", help="one tiny text request to the model (the provider may charge for it)")
+    pg.add_argument("--config", help="TOML config path")
+    pg.add_argument("--provider")
+    pg.set_defaults(func=cmd_ping)
 
     m = sub.add_parser("models", help="list a provider's public models (OpenRouter, Vercel AI Gateway); no key is sent")
     m.add_argument("--config", help="TOML config path")

@@ -12,6 +12,9 @@ pub mod deny;
 pub mod keys;
 #[rustfmt::skip]
 pub mod pypatterns;
+pub mod risk;
+#[rustfmt::skip]
+pub mod riskwords;
 pub mod rules;
 
 /// Python's character tables and the pattern translator (shared crate).

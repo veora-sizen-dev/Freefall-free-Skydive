@@ -13,22 +13,24 @@
 //! none of those patterns). One action is chosen in `uia::plan_act`; never a
 //! password field.
 
-use freefall_client_core::backend::{Accessibility, AxAction};
+use freefall_client_core::backend::{Accessibility, AxAction, Seen, Spot};
 use freefall_client_core::privacy::{AxNode, TargetBinding};
 use freefall_client_core::protocol::AxElement;
+use windows::Win32::Foundation::POINT;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, IUIAutomationCacheRequest, IUIAutomationElement, IUIAutomationExpandCollapsePattern,
     IUIAutomationInvokePattern, IUIAutomationLegacyIAccessiblePattern, IUIAutomationSelectionItemPattern,
-    IUIAutomationTogglePattern, IUIAutomationValuePattern, TreeScope_Subtree, UIA_AutomationIdPropertyId,
-    UIA_BoundingRectanglePropertyId, UIA_ControlTypePropertyId, UIA_ExpandCollapsePatternId, UIA_HelpTextPropertyId,
-    UIA_InvokePatternId, UIA_IsEnabledPropertyId, UIA_IsPasswordPropertyId, UIA_LegacyIAccessiblePatternId,
-    UIA_NamePropertyId, UIA_PROPERTY_ID, UIA_ProcessIdPropertyId, UIA_SelectionItemPatternId, UIA_TogglePatternId,
-    UIA_ValuePatternId,
+    IUIAutomationTogglePattern, IUIAutomationValuePattern, IUIAutomationWindowPattern, TreeScope_Descendants,
+    TreeScope_Subtree, UIA_AutomationIdPropertyId, UIA_BoundingRectanglePropertyId, UIA_ControlTypePropertyId,
+    UIA_ExpandCollapsePatternId, UIA_HelpTextPropertyId, UIA_InvokePatternId, UIA_IsEnabledPropertyId,
+    UIA_IsPasswordPropertyId, UIA_LegacyIAccessiblePatternId, UIA_NamePropertyId, UIA_PROPERTY_ID,
+    UIA_ProcessIdPropertyId, UIA_SelectionItemPatternId, UIA_TogglePatternId, UIA_ValuePatternId, UIA_WindowPatternId,
 };
 use windows::core::BSTR;
 
-use super::probe;
+use super::{input, probe};
 use crate::uia::{self, Patterns, UiaAct, UiaElement, property};
 use crate::winlist;
 
@@ -55,6 +57,10 @@ fn err(what: &'static str) -> impl Fn(windows::core::Error) -> String {
 pub struct WinAx {
     /// Background mode (#747): focus-stealing UIA actions are refused.
     background: bool,
+    excluded: Vec<String>,
+    /// The desktop app that started this process: its windows (Stop, the
+    /// question, settings) are never acted on.
+    own_app: Option<u32>,
     uia: IUIAutomation,
     cache: IUIAutomationCacheRequest,
     /// Live elements of the last read, indexed by `UiaElement::handle`.
@@ -63,7 +69,7 @@ pub struct WinAx {
 }
 
 impl WinAx {
-    pub fn new(background: bool) -> Result<WinAx, String> {
+    pub fn new(background: bool, excluded: Vec<String>) -> Result<WinAx, String> {
         // SAFETY: COM is initialized (MTA) by win::init.
         unsafe {
             let uia: IUIAutomation =
@@ -78,6 +84,8 @@ impl WinAx {
                 .map_err(err("tree filter"))?;
             Ok(WinAx {
                 background,
+                excluded,
+                own_app: probe::parent_pid(),
                 uia,
                 cache,
                 store: Vec::new(),
@@ -137,6 +145,102 @@ impl WinAx {
         }
     }
 
+    /// The element itself, then what is around it up to the button, link or
+    /// item a click would activate, and the dialog it is in.
+    fn look(&self, e: IUIAutomationElement) -> Result<Seen, String> {
+        // SAFETY: reads on live elements of this thread's UIA client.
+        unsafe {
+            let pid = e.CurrentProcessId().map_err(err("process"))? as u32;
+            let top = e.CurrentNativeWindowHandle().unwrap_or_default();
+            let (pid, _) = if top.0.is_null() {
+                (pid, 0)
+            } else {
+                (probe::owner_of(top).0, 0)
+            };
+            let image = probe::image_path(pid);
+            let app = image.as_deref().map(winlist::file_name);
+            let mut seen = Seen {
+                password: e.CurrentIsPassword().map(|b| b.as_bool()).unwrap_or(true),
+                blocked: if Some(pid) == self.own_app || pid == std::process::id() {
+                    Some("this window belongs to the assistant itself".into())
+                } else if !self.excluded.is_empty()
+                    && image
+                        .as_deref()
+                        .is_none_or(|p| self.excluded.iter().any(|n| winlist::exe_matches(p, n)))
+                {
+                    Some("the user excluded this app".into())
+                } else {
+                    None
+                },
+                app,
+                field: Some(self.takes_text(&e)),
+                ..Default::default()
+            };
+            let walker = self.uia.ControlViewWalker().map_err(err("walker"))?;
+            let mut at = Some(e);
+            let mut inside = true; // still inside the control a click activates
+            for _ in 0..24 {
+                let Some(n) = at else { break };
+                let role = uia::role(n.CurrentControlType().map(|c| c.0).unwrap_or(0));
+                if inside {
+                    let texts = [n.CurrentName(), n.CurrentHelpText(), n.CurrentAutomationId()];
+                    let texts = texts.into_iter().flatten().map(|s| uia::clip_value(&s.to_string()));
+                    seen.names.extend(texts.filter(|s| !s.trim().is_empty()));
+                    inside = matches!(role, "text" | "image" | "group") && seen.names.len() < 9;
+                }
+                if role == "window" {
+                    seen.dialog = self.dialog_text(&n);
+                    break;
+                }
+                at = walker.GetParentElement(&n).ok();
+            }
+            Ok(seen)
+        }
+    }
+
+    /// Text can be typed here. A web page is a read-only document; a word
+    /// processor's document is not.
+    unsafe fn takes_text(&self, e: &IUIAutomationElement) -> bool {
+        // SAFETY: as in `look`.
+        unsafe {
+            let read_only = || {
+                e.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+                    .and_then(|p| p.CurrentIsReadOnly())
+                    .map(|b| b.as_bool())
+            };
+            match uia::role(e.CurrentControlType().map(|c| c.0).unwrap_or(0)) {
+                "field" | "combobox" | "document" => !read_only().unwrap_or(false),
+                _ => false,
+            }
+        }
+    }
+
+    /// Title and text of a dialog; None for an ordinary window.
+    unsafe fn dialog_text(&self, window: &IUIAutomationElement) -> Option<String> {
+        // SAFETY: as in `look`.
+        unsafe {
+            let modal = window
+                .GetCurrentPatternAs::<IUIAutomationWindowPattern>(UIA_WindowPatternId)
+                .and_then(|p| p.CurrentIsModal())
+                .is_ok_and(|b| b.as_bool());
+            let class = window.CurrentClassName().map(|s| s.to_string()).unwrap_or_default();
+            if !modal && class != "#32770" {
+                return None;
+            }
+            let mut parts = vec![window.CurrentName().map(|s| s.to_string()).unwrap_or_default()];
+            let text = self
+                .uia
+                .CreatePropertyCondition(UIA_ControlTypePropertyId, &VARIANT::from(uia::control::TEXT))
+                .ok()?;
+            if let Ok(found) = window.FindAll(TreeScope_Descendants, &text) {
+                for i in 0..found.Length().unwrap_or(0).min(20) {
+                    parts.extend(found.GetElement(i).and_then(|e| e.CurrentName()).map(|s| s.to_string()));
+                }
+            }
+            Some(parts.join(" ").chars().take(1000).collect())
+        }
+    }
+
     fn patterns(e: &IUIAutomationElement) -> Patterns {
         // SAFETY: pattern queries on a live element; failures mean "not supported".
         unsafe {
@@ -174,6 +278,43 @@ fn map_rects(e: &mut UiaElement, region: [f64; 4], frame: [u32; 2]) {
 }
 
 impl Accessibility for WinAx {
+    fn seen(&mut self, spot: Spot, target: Option<TargetBinding>) -> Result<Seen, String> {
+        // SAFETY: plain queries through this thread's UIA client.
+        unsafe {
+            match (spot, target) {
+                (Spot::Point(x, y), _) => {
+                    let p = POINT {
+                        x: x.floor() as i32,
+                        y: y.floor() as i32,
+                    };
+                    self.look(self.uia.ElementFromPoint(p).map_err(err("element at the point"))?)
+                }
+                (Spot::Focus, Some(t)) if self.background => {
+                    // The target is not in front, so Windows reports no focus
+                    // for it: its focused window, or else any password field
+                    // it shows counts.
+                    let h = input::focus_window(t)?;
+                    let e = self.uia.ElementFromHandle(h).map_err(err("focused control"))?;
+                    let edit = uia::role(e.CurrentControlType().map(|c| c.0).unwrap_or(0)) == "field";
+                    let mut seen = self.look(e.clone())?;
+                    if !edit {
+                        // Only the window is known, not the control in it.
+                        seen.names.clear();
+                    }
+                    if !edit && !seen.password {
+                        let secret = self
+                            .uia
+                            .CreatePropertyCondition(UIA_IsPasswordPropertyId, &VARIANT::from(true))
+                            .map_err(err("condition"))?;
+                        seen.password = e.FindFirst(TreeScope_Descendants, &secret).is_ok();
+                    }
+                    Ok(seen)
+                }
+                (Spot::Focus, _) => self.look(self.uia.GetFocusedElement().map_err(err("focused control"))?),
+            }
+        }
+    }
+
     fn tree(&mut self, target: TargetBinding, region: [f64; 4], frame: [u32; 2]) -> Result<Vec<AxNode>, String> {
         self.store.clear();
         self.last.clear();
@@ -200,6 +341,13 @@ impl Accessibility for WinAx {
         }
         let start = probe::memo_start_time();
         Ok(self.last.iter().map(|e| uia::to_ax(e, &start)).collect())
+    }
+
+    fn seen_element(&mut self, target: TargetBinding, element: &AxElement) -> Result<Option<Seen>, String> {
+        let start = probe::memo_start_time();
+        let found = uia::locate(&self.last, element, &start, target).ok_or("stale_target")?;
+        let live = self.store.get(found.handle).ok_or("stale_target")?.clone();
+        self.look(live).map(Some)
     }
 
     fn act(&mut self, target: TargetBinding, element: &AxElement, action: &AxAction) -> Result<&'static str, String> {

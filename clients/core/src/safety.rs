@@ -132,6 +132,9 @@ pub enum ConfirmPolicy {
     #[default]
     Deny,
     Approve,
+    /// A client with a UI: the question goes to the user and nothing runs
+    /// until [`crate::Client::answer`] brings their reply.
+    Ask,
 }
 
 /// May a command with `cmd_mode` run in a session in `session_mode`?

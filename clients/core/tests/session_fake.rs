@@ -10,6 +10,7 @@ use freefall_client_core::plan::PlannedEvent;
 use freefall_client_core::privacy::{AxNode, CaptureScope, TargetBinding};
 use freefall_client_core::protocol::*;
 use freefall_client_core::safety::{ConfirmPolicy, Decision, UserEvent, UserEventKind};
+use freefall_client_core::session::Event;
 use freefall_client_core::transport::{Incoming, MemTransport, Transport, mem_pair};
 use freefall_client_core::{Client, ClientConfig};
 use serde_json::{Value, json};
@@ -624,7 +625,11 @@ fn escape_twice_releases_what_the_agent_holds() {
     let r = command(
         &mut brain,
         &mut c,
-        json!([cmd("c1", "hold control"), cmd("c2", "hold mouse")]),
+        json!([
+            cmd("c1", "hold control"),
+            cmd("c0", "move 10 10"),
+            cmd("c2", "hold mouse")
+        ]),
     );
     assert!(r.iter().all(|r| r["ok"] == json!(true)), "{r:?}");
     assert_eq!(h.held.borrow().names(), ["control", "mouse_left"]);
@@ -821,9 +826,13 @@ fn open_is_planned_in_dry_run_and_never_leaves_the_target() {
     let r = command(&mut brain, &mut c, open("fixtureapp.exe", "background"));
     assert_eq!(
         r[0]["error"],
-        json!("bad_command: this client cannot open apps or folders yet")
+        json!("bad_command: opening an app would take the screen; that needs Drive mode")
     );
-    assert!(h.posted.borrow().is_empty());
+    assert!(h.posted.borrow().is_empty() && h.opened.borrow().is_empty());
+    let (mut c, mut brain, h) = drive_session();
+    let r = command(&mut brain, &mut c, open("Notepad", "drive"));
+    assert_eq!(r[0]["ok"], json!(true));
+    assert_eq!(*h.opened.borrow(), ["Notepad"]);
 }
 
 #[test]
@@ -1041,4 +1050,309 @@ fn off_target_window_hints_stay_gated_to_exact_windows_background_post_failures(
     );
     assert_eq!(r[0]["error"], "no_target_app");
     assert!(c.refusal_hints().next().is_none());
+}
+
+// ---- the client's own check and the user's answers
+
+fn asking_session(names: &[&str]) -> (Client<MemTransport>, Brain, FakeHandles) {
+    let (mut c, brain, h) = drive_session();
+    c.cfg.confirm = ConfirmPolicy::Ask;
+    c.cfg.events = true;
+    h.seen.borrow_mut().names = names.iter().map(|s| s.to_string()).collect();
+    (c, brain, h)
+}
+
+fn question(c: &mut Client<MemTransport>) -> Option<Value> {
+    c.take_events().into_iter().find_map(|e| match e {
+        Event::Json(v) if v["ev"] == "confirm" => Some(v),
+        _ => None,
+    })
+}
+
+#[test]
+fn a_risky_click_the_brain_allowed_still_waits_for_the_user() {
+    let (mut c, mut brain, h) = asking_session(&["Send"]);
+    brain.say(
+        "computer.commands",
+        json!({"cmds": [cmd("c1", "click 10 10"), cmd("c2", "move 5 5")]}),
+    );
+    c.pump(T).unwrap();
+    let q = question(&mut c).expect("asked");
+    assert_eq!(
+        (q["by"].as_str(), q["line"].as_str()),
+        (Some("client"), Some("click 10 10"))
+    );
+    assert!(q["summary"].as_str().unwrap().contains("Send"));
+    assert!(
+        h.posted.borrow().is_empty() && brain.idle(),
+        "nothing runs, not even the next line"
+    );
+    assert!(!c.answer("client-99", true).unwrap(), "an unknown id approves nothing");
+    assert!(h.posted.borrow().is_empty());
+    assert!(c.answer(q["id"].as_str().unwrap(), true).unwrap());
+    assert!(!h.posted.borrow().is_empty());
+    let r = brain.expect("computer.command.results");
+    assert_eq!(r["results"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn a_declined_click_is_never_posted() {
+    let (mut c, mut brain, h) = asking_session(&["Delete"]);
+    brain.say("computer.commands", json!({"cmds": [cmd("c1", "click 10 10")]}));
+    c.pump(T).unwrap();
+    let q = question(&mut c).unwrap();
+    c.answer(q["id"].as_str().unwrap(), false).unwrap();
+    assert_eq!(
+        brain.expect("computer.command.results")["results"][0]["ok"],
+        json!(false)
+    );
+    assert!(h.posted.borrow().is_empty());
+}
+
+#[test]
+fn an_approval_does_not_cover_a_control_that_changed_since() {
+    let (mut c, mut brain, h) = asking_session(&["Send"]);
+    brain.say("computer.commands", json!({"cmds": [cmd("c1", "click 10 10")]}));
+    c.pump(T).unwrap();
+    let q = question(&mut c).unwrap();
+    h.seen.borrow_mut().names = vec!["Delete account".into()];
+    c.answer(q["id"].as_str().unwrap(), true).unwrap();
+    assert!(h.posted.borrow().is_empty(), "asked again instead");
+    assert!(
+        question(&mut c).unwrap()["summary"]
+            .as_str()
+            .unwrap()
+            .contains("Delete account")
+    );
+}
+
+#[test]
+fn the_brains_question_goes_to_the_user_and_is_asked_once() {
+    let (mut c, mut brain, h) = asking_session(&["Send"]);
+    brain.say(
+        "computer.safety.started",
+        json!({"cmd_id": "c1", "target": {"x": 10, "y": 10}, "frame_seq": 1}),
+    );
+    brain.say(
+        "confirm.request",
+        json!({"confirm_id": "q1", "cmd_id": "c1", "summary": "click", "countdown_s": 60}),
+    );
+    c.pump(T).unwrap();
+    c.pump(T).unwrap();
+    assert!(brain.idle(), "no answer before the user gives one");
+    assert_eq!(question(&mut c).unwrap()["target"], json!("“Send”"));
+    c.answer("q1", true).unwrap();
+    assert_eq!(brain.expect("confirm.reply")["approved"], json!(true));
+    brain.say("computer.commands", json!({"cmds": [cmd("c1", "click 10 10")]}));
+    c.pump(T).unwrap();
+    assert!(question(&mut c).is_none(), "not asked twice for the same thing");
+    assert!(!h.posted.borrow().is_empty());
+}
+
+#[test]
+fn stop_closes_questions_and_a_client_without_ui_refuses() {
+    let (mut c, mut brain, h) = asking_session(&["Send"]);
+    brain.say("computer.commands", json!({"cmds": [cmd("c1", "click 10 10")]}));
+    c.pump(T).unwrap();
+    let q = question(&mut c).unwrap();
+    c.stop_all().unwrap();
+    assert_eq!(brain.expect("computer.input.nack")["scope"], json!("escape"));
+    assert!(!c.answer(q["id"].as_str().unwrap(), true).unwrap());
+    assert!(c.stopped() && h.posted.borrow().is_empty());
+
+    let (mut c, mut brain, h) = drive_session(); // ConfirmPolicy::Deny
+    h.seen.borrow_mut().names = vec!["Send".into()];
+    let r = command(&mut brain, &mut c, json!([cmd("c1", "click 10 10")]));
+    assert!(r[0]["error"].as_str().unwrap().contains("confirmation"));
+    assert!(h.posted.borrow().is_empty());
+}
+
+#[test]
+fn the_agent_never_acts_on_a_blocked_window() {
+    let (mut c, mut brain, h) = asking_session(&["Search"]);
+    h.seen.borrow_mut().blocked = Some("excluded by the user".into());
+    let r = command(&mut brain, &mut c, json!([cmd("c1", "click 10 10")]));
+    assert_eq!(r[0]["error"], json!("bad_command: excluded by the user"));
+    assert!(h.posted.borrow().is_empty());
+}
+
+#[test]
+fn unchanged_frames_are_not_sent_again_until_a_command_ran() {
+    let (mut c, mut brain, _) = asking_session(&[]);
+    c.cfg.skip_same = true;
+    assert!(!c.capture_once().unwrap() && brain.idle());
+    command(&mut brain, &mut c, json!([cmd("c1", "move 5 5")]));
+    assert!(
+        c.capture_once().unwrap(),
+        "the brain waits for a frame after its command"
+    );
+}
+
+#[test]
+fn a_yes_to_a_numbered_control_covers_that_control_only() {
+    let (mut c, mut brain, h) = session(Mode::Background, true);
+    c.cfg.confirm = ConfirmPolicy::Ask;
+    c.cfg.events = true;
+    h.tree.borrow_mut().extend([
+        button("Send", [600, 300, 80, 30], true),
+        button("Delete all", [600, 360, 80, 30], true),
+    ]);
+    assert!(c.capture_once().unwrap());
+    let mut press = |id: &str, n: u32, read: &str| {
+        brain.say(
+            "computer.safety.started",
+            json!({"cmd_id": id, "target": {"x": 10, "y": 10}, "frame_seq": 1}),
+        );
+        brain.say(
+            "confirm.request",
+            json!({"confirm_id": id, "cmd_id": id, "summary": read, "countdown_s": 60}),
+        );
+        c.pump(T).unwrap();
+        c.pump(T).unwrap();
+        assert!(question(&mut c).is_some());
+        c.answer(id, true).unwrap();
+        brain.say(
+            "computer.commands",
+            json!({"cmds": [{"cmd_id": id, "line": format!("press #{n}"), "frame_seq": 1, "mode": "background", "element": {"table": "t1", "n": n}}]}),
+        );
+        c.pump(T).unwrap();
+        question(&mut c)
+    };
+    assert!(press("q1", 1, "press #1 (button \"Send\")").is_none(), "asked once");
+    assert_eq!(h.acted.borrow().len(), 1);
+    // The question named one control and the command presses another.
+    assert!(press("q2", 2, "press #2 (button \"Send\")").is_some());
+    assert_eq!(h.acted.borrow().len(), 1);
+}
+
+/// The brain checks `id` (a line with no place of its own when `at` is None)
+/// and asks the user.
+fn brain_asks(brain: &mut Brain, c: &mut Client<MemTransport>, id: &str, at: Option<i64>, summary: &str) -> Value {
+    let target = at.map_or(Value::Null, |n| json!({"x": n, "y": n}));
+    brain.say(
+        "computer.safety.started",
+        json!({"cmd_id": id, "target": target, "frame_seq": 1}),
+    );
+    brain.say(
+        "confirm.request",
+        json!({"confirm_id": id, "cmd_id": id, "summary": summary, "countdown_s": 60}),
+    );
+    c.pump(T).unwrap();
+    c.pump(T).unwrap();
+    question(c).expect("asked")
+}
+
+#[test]
+fn typed_commands_never_reach_a_shell() {
+    let (mut c, mut brain, h) = asking_session(&[]);
+    // The Start menu, a name typed there, and Return: each key asks.
+    brain.say("computer.commands", json!({"cmds": [cmd("c1", "press win")]}));
+    c.pump(T).unwrap();
+    let q = question(&mut c).unwrap();
+    assert!(q["summary"].as_str().unwrap().contains("Windows key"));
+    assert!(h.posted.borrow().is_empty());
+    c.answer(q["id"].as_str().unwrap(), true).unwrap();
+    h.seen.borrow_mut().app = Some("SearchHost.exe".into());
+    h.posted.borrow_mut().clear();
+    brain.say("computer.commands", json!({"cmds": [cmd("c2", "press enter")]}));
+    c.pump(T).unwrap();
+    assert!(question(&mut c).is_some() && h.posted.borrow().is_empty());
+    c.answer("client-2", false).unwrap();
+    while !brain.idle() {}
+    // And in a shell nothing is possible, asked or not.
+    h.seen.borrow_mut().app = Some("cmd.exe".into());
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([cmd("c3", "type \"dir\""), cmd("c4", "press enter")]),
+    );
+    assert!(r.iter().all(|r| r["error"].as_str().unwrap().contains("runs commands")));
+    assert!(h.posted.borrow().is_empty() && question(&mut c).is_none());
+}
+
+#[test]
+fn a_yes_to_keys_covers_the_place_the_user_was_shown() {
+    let (mut c, mut brain, h) = asking_session(&["Message Ann"]);
+    let q = brain_asks(&mut brain, &mut c, "c1", None, "press ctrl+enter");
+    assert_eq!(q["target"], json!("“Message Ann”"), "the focus is shown");
+    c.answer("c1", true).unwrap();
+    h.seen.borrow_mut().names = vec!["Message everyone".into()];
+    brain.say("computer.commands", json!({"cmds": [cmd("c1", "press ctrl+enter")]}));
+    c.pump(T).unwrap();
+    assert!(question(&mut c).is_some(), "the focus moved: asked again");
+    assert!(h.posted.borrow().is_empty());
+}
+
+#[test]
+fn a_yes_is_void_when_the_app_changed_even_for_a_harmless_line() {
+    let (mut c, mut brain, h) = asking_session(&["Search"]);
+    h.seen.borrow_mut().app = Some("mail.exe".into());
+    brain_asks(&mut brain, &mut c, "c1", Some(10), "click 10 10");
+    h.seen.borrow_mut().app = Some("bank.exe".into());
+    c.answer("c1", true).unwrap();
+    brain.say("computer.commands", json!({"cmds": [cmd("c1", "click 10 10")]}));
+    c.pump(T).unwrap();
+    let q = question(&mut c).expect("asked again");
+    assert!(q["summary"].as_str().unwrap().contains("bank.exe"));
+    assert!(h.posted.borrow().is_empty());
+}
+
+#[test]
+fn nothing_runs_under_a_question_and_the_user_may_move_to_answer_it() {
+    let (mut c, mut brain, h) = asking_session(&["Search"]);
+    brain_asks(&mut brain, &mut c, "c1", Some(10), "click 10 10");
+    brain.say("computer.commands", json!({"cmds": [cmd("c9", "click 20 20")]}));
+    c.pump(T).unwrap();
+    assert!(h.posted.borrow().is_empty(), "held back");
+    assert_eq!(c.on_user_event(CLICK).unwrap(), Decision::Ignore);
+    c.answer("c1", false).unwrap();
+    assert!(!h.posted.borrow().is_empty(), "what waited runs on");
+
+    // A question the brain gave up on closes and holds nothing back.
+    brain_asks(&mut brain, &mut c, "c2", Some(10), "click 10 10");
+    brain.say("computer.label.updated", json!({"label": "Working"}));
+    c.pump(T).unwrap();
+    assert!(!c.answer("c2", true).unwrap() && !c.busy());
+}
+
+#[test]
+fn a_button_is_never_held_where_the_user_left_the_pointer() {
+    let (mut c, mut brain, h) = asking_session(&["Search"]);
+    command(&mut brain, &mut c, json!([cmd("c1", "move 10 10")]));
+    h.posted.borrow_mut().clear();
+    c.on_user_event(UserEvent {
+        kind: UserEventKind::MouseMove,
+        tag: 0,
+        t: 1.0,
+    })
+    .unwrap();
+    let r = command(&mut brain, &mut c, json!([cmd("c2", "hold mouse")]));
+    assert!(r[0]["error"].as_str().unwrap().contains("move it first"));
+    assert!(h.posted.borrow().is_empty());
+}
+
+#[test]
+fn a_link_is_shown_before_it_opens() {
+    let (mut c, mut brain, h) = asking_session(&[]);
+    let line = "open \"https://a.test/?q=secret\"";
+    brain.say("computer.commands", json!({"cmds": [cmd("c1", line)]}));
+    c.pump(T).unwrap();
+    let q = question(&mut c).unwrap();
+    assert!(q["summary"].as_str().unwrap().contains("https://a.test/?q=secret") && h.opened.borrow().is_empty());
+    c.answer(q["id"].as_str().unwrap(), true).unwrap();
+    assert_eq!(*h.opened.borrow(), ["https://a.test/?q=secret"]);
+}
+
+#[test]
+fn the_brain_cannot_take_the_name_of_the_clients_own_question() {
+    let (mut c, mut brain, h) = asking_session(&["Delete"]);
+    brain.say("computer.commands", json!({"cmds": [cmd("c1", "click 10 10")]}));
+    c.pump(T).unwrap();
+    let id = question(&mut c).unwrap()["id"].clone();
+    brain.say(
+        "confirm.request",
+        json!({"confirm_id": id, "cmd_id": "c1", "summary": "press #1 (button \"OK\")", "countdown_s": 60}),
+    );
+    assert!(c.pump(T).is_err(), "the session ends");
+    assert!(question(&mut c).is_none() && h.posted.borrow().is_empty());
 }

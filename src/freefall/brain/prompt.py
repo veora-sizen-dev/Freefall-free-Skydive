@@ -135,6 +135,16 @@ OPEN_COMMAND_LINE = (
     "copy X Y W H              (copy that part of the screenshot to the clipboard as a picture; paste it with press cmd+v)\n"
 )
 
+# The Windows app opens installed apps, the user's folders and https links. The
+# Windows key asks the user each time, so it is the last resort there.
+_WINDOWS_START_LINE = "- Press win to open Start, ctrl+l"
+_WINDOWS_OPEN_LINE = """- To open or switch to an app, or open a folder, write open "Name" (open "Notepad", open "Downloads"). Press win only when that fails: the user is asked first.
+- Press ctrl+l"""
+WINDOWS_OPEN_COMMAND_LINE = (
+    'open "https://example.com" (the user is asked first)\n'
+    'open "Name"               (open or switch to an app, or open a folder: open "Notepad")\n'
+)
+
 # Background mode acts inside one app at a time without the user's focus or
 # pointer. Said every turn, because a model's habit is Spotlight first.
 BACKGROUND_HINT = (
@@ -263,7 +273,8 @@ def system_prompt(
     """The planner prompt in the coordinate space the model writes.
 
     app_client: the Freefall app executes the lines (it has `open "Name"`):
-    on macOS the prompt lists it and stops suggesting Spotlight.
+    on macOS and Windows the prompt lists it and stops suggesting Spotlight
+    or Start.
 
     pointer: add the `point "..."` line. Its instruction carries no
     coordinates, so it reads the same in every space.
@@ -283,6 +294,10 @@ def system_prompt(
     if app_client and not guide and platform == "macos":
         prompt = prompt.replace(_MAC_SPOTLIGHT_LINE, _MAC_OPEN_LINES).replace(
             "wait MS ", OPEN_COMMAND_LINE + "wait MS ", 1
+        )
+    if app_client and not guide and platform == "windows":
+        prompt = prompt.replace(_WINDOWS_START_LINE, _WINDOWS_OPEN_LINE).replace(
+            "wait MS ", WINDOWS_OPEN_COMMAND_LINE + "wait MS ", 1
         )
     if not draw:
         prompt = prompt.replace(DRAW_SECTION, "")

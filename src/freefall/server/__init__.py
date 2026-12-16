@@ -253,6 +253,9 @@ async def serve(host, port, cfg):
     hub = Hub(cfg, owner_token=take_owner_token())
     path = socket_path(port)
     async with listen(hub.websocket, host, port, max_size=8 << 20, origins=[None], logger=ws_logger()):
+        if os.environ.get("FREEFALL_MCP_CONTROL") == "0":
+            # The app turned outside (MCP) control off: no channel exists at all.
+            await asyncio.Future()
         if sys.platform == "win32":
             control = await _start_windows_control(hub, path)
         else:

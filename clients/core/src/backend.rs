@@ -40,7 +40,44 @@ pub enum AxAction {
     Insert(String),
 }
 
+/// Where a command is about to act.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Spot {
+    /// A point on the desktop, global pixels.
+    Point(f64, f64),
+    /// Whatever has the keyboard focus (of the bound app in Background mode).
+    Focus,
+}
+
+/// What is there, read from the OS right before acting. Local only: it is
+/// shown to the user in a question and never sent to the brain.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Seen {
+    /// Names of the control and of the button, link or item around it.
+    pub names: Vec<String>,
+    /// Text of the dialog the control is in ("Delete 3 files?").
+    pub dialog: Option<String>,
+    /// The program's file name, for example "outlook.exe".
+    pub app: Option<String>,
+    pub password: bool,
+    /// Whether text can be typed there. None: not known. Outside a text field
+    /// a letter can be a command ("y" for Yes, "#" to delete a mail).
+    pub field: Option<bool>,
+    /// The agent must never act here: its own app, or one the user excluded.
+    pub blocked: Option<String>,
+}
+
 pub trait Accessibility {
+    /// What `spot` would act on now. The default knows nothing, so only the
+    /// key and text rules apply. An error makes the client ask the user.
+    fn seen(&mut self, _spot: Spot, _target: Option<TargetBinding>) -> Result<Seen, String> {
+        Ok(Seen::default())
+    }
+    /// The same for a numbered element of the last tree. None: the backend
+    /// knows no more than the table says.
+    fn seen_element(&mut self, _target: TargetBinding, _element: &AxElement) -> Result<Option<Seen>, String> {
+        Ok(None)
+    }
     /// The bound target's accessibility tree, rects in pixels of the frame
     /// that shows `region` at `frame` size. Reads only that process.
     /// Windows: UI Automation. Linux: AT-SPI.
@@ -61,6 +98,11 @@ pub trait Input {
         mode: Mode,
         target: Option<TargetBinding>,
     ) -> Result<&'static str, String>;
+    /// Open an app, a known folder or a web link by name (Drive mode only).
+    /// Never a path, arguments or a shell command.
+    fn open(&mut self, _name: &str) -> Result<&'static str, String> {
+        Err("bad_command: this client cannot open apps or folders yet".into())
+    }
     /// Keys and buttons the agent holds down now (`plan::Held::names`). A
     /// backend that posts system input tracks them, leaves them out of its
     /// "user holds a modifier" check, and lets go of them in `release_all`.

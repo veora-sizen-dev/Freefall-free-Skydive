@@ -1,0 +1,36 @@
+appId: app.tiller.desktop
+productName: Tiller
+copyright: Tiller contributors. Built on Freefall, copyright (c) 2026 Freefall contributors (MIT).
+directories: { output: release, buildResources: assets }
+files: [dist/**, package.json]
+extraResources:
+  - { from: stage/python, to: python }
+  - { from: stage/bin, to: bin }
+  - { from: stage/licenses, to: licenses }
+  - { from: assets/icon.png, to: icon.png }
+asar: true
+electronLanguages: [en-US]
+# The packaged program runs only its own app: no Node mode, no debugger port.
+electronFuses:
+  runAsNode: false
+  enableNodeOptionsEnvironmentVariable: false
+  enableNodeCliInspectArguments: false
+  enableEmbeddedAsarIntegrityValidation: true
+  onlyLoadAppFromAsar: true
+  grantFileProtocolExtraPrivileges: false
+win:
+  icon: assets/icon.ico
+  target: [{ target: nsis, arch: [x64] }, { target: portable, arch: [x64] }]
+  # Signed only when a certificate is given (WIN_CSC_LINK, see docs/BUILD.md).
+nsis:
+  artifactName: Tiller-Setup-${version}-x64.${ext}
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  deleteAppDataOnUninstall: false
+  packElevateHelper: false
+  license: assets/license.txt
+  include: assets/installer.nsh
+portable:
+  artifactName: Tiller-Portable-${version}-x64.${ext}
+publish: null

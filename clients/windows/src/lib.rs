@@ -25,6 +25,7 @@ pub mod brain;
 pub mod frame;
 pub mod hooks;
 pub mod keys;
+pub mod launch;
 pub mod uia;
 pub mod winlist;
 
@@ -60,6 +61,9 @@ pub fn disclosure(a: &Args) -> String {
 /// Windows backends (Windows only).
 pub fn main() -> i32 {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|a| a == "--host") {
+        return host(args.iter().any(|a| a == "--fake"));
+    }
     let a = match runner::parse_args(&args) {
         Ok(a) => a,
         Err(e) => {
@@ -111,11 +115,36 @@ pub fn explain(error: String) -> String {
     }
 }
 
+/// `--host [--fake]`: driven by the desktop app over stdin and stdout.
+fn host(fake: bool) -> i32 {
+    use freefall_client_core::host as h;
+    if fake {
+        return h::main(CLIENT_NAME, &mut h::FakeOs);
+    }
+    #[cfg(windows)]
+    {
+        if let Err(e) = win::init() {
+            eprintln!("{e}");
+            return 2;
+        }
+        h::main(CLIENT_NAME, &mut win::host::WinOs)
+    }
+    #[cfg(not(windows))]
+    {
+        eprintln!("--host without --fake runs on Windows only");
+        2
+    }
+}
+
 #[cfg(windows)]
 fn real(a: &Args, output: impl FnMut(String)) -> Result<(), String> {
     win::init()?;
     let target = a.private.as_deref().map(win::find_target).transpose()?;
-    let backends = win::backends(target, a.mode == freefall_client_core::protocol::Mode::Background)?;
+    let backends = win::backends(
+        target,
+        a.mode == freefall_client_core::protocol::Mode::Background,
+        Vec::new(),
+    )?;
     let monitor = win::monitor::Monitor::start()?;
     let hooks = RunHooks {
         // Unused without --private (full screen binds nothing).

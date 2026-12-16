@@ -11,4 +11,8 @@ publish.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tungstenite.workspace = true
+data-encoding.workspace = true
 freefall-protocol.workspace = true
+# The client checks risky actions itself, with the brain's own rules and words.
+freefall-gate.workspace = true
+freefall-lines.workspace = true

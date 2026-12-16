@@ -1,0 +1,38 @@
+@import 'tailwindcss';
+
+@theme {
+  --color-deep: #0c1a1d;
+  --color-hull: #11252a;
+  --color-deck: #18323a;
+  --color-rule: #2a4750;
+  --color-foam: #e8f0ee;
+  --color-mist: #9db4b1;
+  --color-brass: #e4b453;
+  --color-sea: #72d6b6;
+  --color-coral: #ff8371;
+  --font-sans: 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif;
+  --font-display: 'Segoe UI Variable Display', 'Segoe UI', system-ui, sans-serif;
+  --font-mono: 'Cascadia Mono', Consolas, ui-monospace, monospace;
+}
+
+:root { color-scheme: dark; }
+html, body, #root { height: 100%; }
+body { margin: 0; color: var(--color-foam); font-family: var(--font-sans); font-size: 14px; line-height: 1.5; user-select: none; overflow: hidden; }
+.main-bg { background: var(--color-deep); }
+:focus-visible { outline: 2px solid var(--color-sea); outline-offset: 2px; }
+
+@layer components {
+  .glass { background: rgb(14 31 36 / 0.93); border: 1px solid rgb(157 180 177 / 0.22); box-shadow: 0 10px 34px rgb(0 0 0 / 0.42); }
+  .btn { @apply inline-flex items-center justify-center gap-2 rounded-lg border border-rule bg-deck px-3.5 py-1.5 font-medium text-foam transition-colors hover:bg-rule disabled:cursor-not-allowed disabled:opacity-45; }
+  .btn-go { @apply border-transparent bg-sea text-deep hover:bg-[#8be3c7]; }
+  .btn-act { @apply border-transparent bg-brass text-deep hover:bg-[#f0c76f]; }
+  .btn-stop { @apply border-transparent bg-coral text-deep hover:bg-[#ff9c8d]; }
+  .btn-quiet { @apply border-transparent bg-transparent text-mist hover:bg-deck hover:text-foam; }
+  .field { @apply w-full rounded-lg border border-rule bg-deep px-3 py-2 text-foam placeholder:text-mist/80; }
+  .drag { -webkit-app-region: drag; }
+  .no-drag { -webkit-app-region: no-drag; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
+}

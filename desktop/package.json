@@ -1,0 +1,40 @@
+{
+  "name": "tiller",
+  "productName": "Tiller",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Voice and screen assistant for Windows that asks before it acts. Built on Freefall (MIT).",
+  "author": "Tiller contributors",
+  "license": "MIT",
+  "main": "dist/main/index.cjs",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "node scripts/build.mjs",
+    "start": "npm run build && electron .",
+    "test": "vitest run",
+    "test:app": "npm run build && node --test test/app.e2e.mjs",
+    "icon": "node scripts/icon.mjs",
+    "stage": "node scripts/stage.mjs",
+    "dist": "npm run typecheck && npm run build && npm run stage && electron-builder --win --x64 && node scripts/checksums.mjs"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "4.3.5",
+    "@types/node": "26.6.12",
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.3.1",
+    "electron": "45.7.0",
+    "electron-builder": "26.18.0",
+    "esbuild": "0.28.2",
+    "framer-motion": "15.0.3",
+    "playwright": "1.66.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "tailwindcss": "4.3.5",
+    "typescript": "7.0.2",
+    "vite": "8.4.4",
+    "vitest": "5.1.2",
+    "zod": "4.6.7"
+  }
+}
