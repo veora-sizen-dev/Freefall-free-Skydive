@@ -734,16 +734,26 @@ async def _run_async(args, cfg: Config) -> int:
     live = bool(args.live)
     clock = SessionClock()
     out = Printer(clock)
-    tele = Telemetry(cfg.runs_dir, clock)
+    try:
+        tele = Telemetry(cfg.runs_dir, clock)
+    except OSError as exc:
+        # A runs dir that cannot be created is the user's to fix, not a crash.
+        print(f"error: cannot write the run log in {cfg.runs_dir}: {exc.strerror or exc}", file=sys.stderr)
+        return 2
     mode = "LIVE" if live else "dry-run (nothing is injected)"
     out(f"freefall {__version__} | mode={mode} | session {tele.session_id}")
 
-    provider = get_provider(cfg.provider, cfg)
-    decider_spec = cfg.decider
-    if not _vendor_has_key(cfg, decider_spec):
-        out(f"decider {decider_spec}: key missing, using offline 'local' decider")
-        decider_spec = "local"
-    decider = get_decider(decider_spec, cfg)
+    try:
+        provider = get_provider(cfg.provider, cfg)
+        decider_spec = cfg.decider
+        if not _vendor_has_key(cfg, decider_spec):
+            out(f"decider {decider_spec}: key missing, using offline 'local' decider")
+            decider_spec = "local"
+        decider = get_decider(decider_spec, cfg)
+    except ValueError as exc:  # a provider or decider spec this build cannot build
+        print(f"error: {exc}", file=sys.stderr)
+        tele.close()
+        return 2
     out(f"provider={provider.name} decider={getattr(decider, 'name', decider_spec)}")
     tele.event(
         "session",
@@ -1211,7 +1221,13 @@ def cmd_models(args) -> int:
     try:
         cat = catalog.load(args.catalog_vendor, cfg, refresh=args.refresh)
     except (catalog.CatalogError, ValueError) as exc:
-        print(f"error: {exc}", file=sys.stderr)
+        # The same contract as a config error: a command that asked for --json
+        # answers with one object on stdout, so a script that reads stdout is
+        # not left with an empty stream when the catalog is unreachable.
+        if args.json:
+            print(json.dumps({"ok": False, "error": str(exc)}))
+        else:
+            print(f"error: {exc}", file=sys.stderr)
         return 1
     models = cat.filtered(vision=args.vision, tools=args.tools)
     if args.json:
@@ -1691,7 +1707,12 @@ def main(argv: list[str] | None = None) -> int:
     try:
         return int(args.func(args) or 0)
     except ConfigError as exc:
-        print(f"error: {exc}", file=sys.stderr)
+        # A command that offers --json answers in JSON here too: a script that
+        # asked for one object on stdout gets one, on failure as on success.
+        if getattr(args, "json", False):
+            print(json.dumps({"ok": False, "error": str(exc)}))
+        else:
+            print(f"error: {exc}", file=sys.stderr)
         return 2
 
 
