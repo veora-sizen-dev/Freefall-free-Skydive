@@ -206,3 +206,121 @@ def test_redact_scans_only_the_first_64_kb():
 
     out = redact("x" * MAX_SCAN + "tail")
     assert len(out) == MAX_SCAN and "tail" not in out
+
+
+# Token-shaped fixtures are assembled at runtime, as OR_KEY and GOOGLE_KEY above
+# are: the file then holds no string a secret scanner reads as a live credential,
+# and the shapes the patterns match are unchanged.
+JWT = ".".join(("eyJhbGciOiJIUzI1NiJ9", "eyJzdWIiOiIxIn0", "abcdefghij"))
+SK_KEYS = "sk-" + "or-v1-0123456789abcdef and " + "sk-ant-api03-xyz12345"
+SLACK = "xox" + "b-1234567890-abcdefghij"
+VERCEL = "vck" + "_0123456789abcdefghij"
+
+SKIP_CASES = [
+    "Authorization: Bearer abcdef1234567890 ok",
+    "authorization: Token xyz1234567890",
+    "authorization: unlisted-scheme-value-here",
+    "see https://user:pass@host/x?key=abc123&token=zzz",
+    '{"api_key": "abc123456789", "x-api-key": "zzz111222"}',
+    "AccountKey=abc/def+ghi== Signature=deadbeefcafe",
+    SK_KEYS,
+    "slack " + SLACK,
+    "vercel " + VERCEL,
+    "google AIza" + "S" * 35,
+    "jwt " + JWT,
+    "plain words with no secrets at all, just an error: 400 bad request",
+    "KEY=value and keyboard and tokenizer",
+    "",
+]
+
+
+@pytest.mark.parametrize("text", SKIP_CASES)
+def test_a_pattern_skipped_for_a_missing_literal_would_not_have_matched(text, monkeypatch):
+    """Each pass is skipped when its own literal is absent. With every pass
+    forced to run, the result must be the same, so the skip cannot hide a
+    secret."""
+    from freefall import redact as module
+
+    guarded = module.redact(text)
+    monkeypatch.setattr(module, "_PATTERNS", [(pattern, repl, ("",)) for pattern, repl, _ in module._PATTERNS])
+    assert module.redact(text) == guarded
+
+
+def test_error_text_scans_only_the_window_it_keeps(monkeypatch):
+    """A provider can return a megabyte; error_text keeps 300 characters, so it
+    must not scrub the whole body first."""
+    from freefall import redact as module
+
+    seen = []
+    real = module.redact
+
+    def counting(text, *args, **kwargs):
+        seen.append(len(text))
+        return real(text, *args, **kwargs)
+
+    monkeypatch.setattr(module, "redact", counting)
+    out = module.error_text(RuntimeError("boom " + "x" * 1_000_000), limit=300)
+    assert seen == [module.scan_for(300)]
+    assert out.startswith("RuntimeError: boom")
+
+
+def test_safe_error_text_scans_only_the_window_it_keeps(monkeypatch):
+    seen = []
+    real = _http.redact_provider_text
+
+    def counting(text, *args, **kwargs):
+        seen.append(len(text))
+        return real(text, *args, **kwargs)
+
+    monkeypatch.setattr(_http, "redact_provider_text", counting)
+    body = b'{"error": {"message": "' + b"x" * 500_000 + b'"}}'
+    out = _http._safe_error_text(body, limit=200)
+    assert seen == [_http.scan_for(200)]
+    assert len(out) <= 200
+
+
+def test_a_key_at_the_start_of_a_huge_body_is_still_scrubbed():
+    body = json.dumps({"error": {"message": "bad key " + OR_KEY + " " + "x" * 500_000}}).encode()
+    out = _http._safe_error_text(body, limit=400)
+    assert OR_KEY not in out and MARK in out
+
+
+def test_mark_holds_no_literal_a_pattern_needs():
+    """The skip is sound because a pass can only insert MARK or keep a prefix
+    of the text it matched: neither can create a literal another pass needs."""
+    from freefall import redact as module
+
+    literals = {word for _, _, needs in module._PATTERNS for word in needs}
+    assert literals
+    assert not any(word in module.MARK.lower() for word in literals)
+
+
+@pytest.mark.parametrize(
+    "token",
+    [
+        "sk-" + "abcdefgh12345678",
+        SLACK,
+        VERCEL,
+        "AIza" + "S" * 35,
+        JWT,
+    ],
+)
+def test_a_pass_that_rewrites_earlier_text_does_not_hide_a_later_token(token):
+    """An early pass shortens the text before a later pass runs. The later
+    pass must still scrub its token, and must not be skipped because an
+    earlier replacement removed a literal (the skip test reads the text as it
+    arrived, which only ever holds more literals, never fewer)."""
+    out = redact("Bearer abcdef12345678 and then " + token + " at the end")
+    assert token not in out and MARK in out
+
+
+def test_text_past_the_scan_window_cannot_reach_the_kept_text():
+    """error_text scans scan_for(limit) characters, so anything far into a huge
+    body is never read; what matters is that it cannot appear in the kept
+    text."""
+    from freefall.redact import error_text, scan_for
+
+    far = "-----BEGIN RSA PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSj\n"
+    out = error_text(RuntimeError("boom " + "x" * 50_000 + "\n" + far), limit=300)
+    assert out == "RuntimeError: boom " + "x" * (300 - len("RuntimeError: boom "))
+    assert scan_for(300) < 50_000

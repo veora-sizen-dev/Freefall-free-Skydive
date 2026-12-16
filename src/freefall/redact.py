@@ -30,7 +30,20 @@ _AUTH_SCHEMES = (
 # a few hundred characters by every caller, and a provider's whole error body
 # must not cost the brain seconds.
 MAX_SCAN = 64 * 1024
+# A caller that cuts its result to `limit` characters needs no more than a
+# window a few times that: everything it keeps, plus room for a token that
+# straddles the cut. See scan_for().
+_SCAN_FACTOR = 8
+_MIN_SCAN = 1024
 _TOKEN = re.compile(r"\S+")
+
+
+def scan_for(limit: int) -> int:
+    """How much of a text to scan for a result that is cut to `limit`
+    characters (error_text, _safe_error_text): redaction only ever shortens
+    text, so a window of a few times the kept length holds every token that
+    can reach the kept prefix."""
+    return min(MAX_SCAN, max(_MIN_SCAN, limit * _SCAN_FACTOR))
 
 
 def _scrub_url_credentials(match: re.Match[str]) -> str:
@@ -48,12 +61,21 @@ def _scrub_url_credentials(match: re.Match[str]) -> str:
     return token[:start] + "://" + MARK + token[at:]
 
 
-_PATTERNS: list[tuple[re.Pattern[str], str]] = [
+# Each pattern, its replacement, and the lowercased substrings that must
+# appear in a text for it to match at all. A text without "sk-" cannot hold an
+# `sk-` key, so that pass is skipped instead of scanning the whole text: every
+# pattern needs its own literal, and redaction never creates one, so a skipped
+# pass could not have changed anything.
+_PATTERNS: list[tuple[re.Pattern[str], str, tuple[str, ...]]] = [
     # Authorization: Bearer <token>, Basic <token>
-    (re.compile(r"\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=\-]{6,}", re.I), r"\1 " + MARK),
+    (re.compile(r"\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=\-]{6,}", re.I), r"\1 " + MARK, ("bearer", "basic")),
     # Authorization: <scheme> <token> — scrub the token, keep the scheme word, so
     # the value pattern below cannot eat the scheme and leave the token plain.
-    (re.compile(r"(authorization\"?\s*[:=]\s*\"?" + _AUTH_SCHEMES + r"\s+)[^\s\"',;&}]{6,}", re.I), r"\1" + MARK),
+    (
+        re.compile(r"(authorization\"?\s*[:=]\s*\"?" + _AUTH_SCHEMES + r"\s+)[^\s\"',;&}]{6,}", re.I),
+        r"\1" + MARK,
+        ("authorization",),
+    ),
     # Authorization: a scheme not listed above. An unknown scheme cannot be
     # told apart from the token, so nothing of the value survives (checking
     # only the first word let a long scheme be eaten and its token stay).
@@ -64,6 +86,7 @@ _PATTERNS: list[tuple[re.Pattern[str], str]] = [
             re.I,
         ),
         r"\1" + MARK,
+        ("authorization",),
     ),
     # ?key=... &api_key=... &access_token=..., and the signature of a signed
     # URL (?sig=... in Azure SAS, X-Amz-Signature / X-Goog-Signature): anyone
@@ -76,6 +99,7 @@ _PATTERNS: list[tuple[re.Pattern[str], str]] = [
             re.I,
         ),
         r"\1" + MARK,
+        ("key=", "token=", "secret=", "sig=", "signature="),
     ),
     # api-key: ..., x-api-key=..., "api_key": "...", Authorization: <raw token>
     (
@@ -85,6 +109,7 @@ _PATTERNS: list[tuple[re.Pattern[str], str]] = [
             re.I,
         ),
         r"\1" + MARK,
+        ("key", "token", "authorization"),
     ),
     # Signature=... outside a query (AWS SigV4 "Authorization: ... Signature=<hex>"
     # quoted in a message), and Azure connection-string secrets: AccountKey=,
@@ -96,17 +121,18 @@ _PATTERNS: list[tuple[re.Pattern[str], str]] = [
             re.I,
         ),
         r"\1" + MARK,
+        ("signature", "accountkey", "sharedaccesskey"),
     ),
     # OpenAI, OpenRouter, Anthropic, DashScope style: sk-..., sk-or-v1-..., sk-ant-...
-    (re.compile(r"\bsk-[A-Za-z0-9_\-]{8,}"), MARK),
+    (re.compile(r"\bsk-[A-Za-z0-9_\-]{8,}"), MARK, ("sk-",)),
     # Slack tokens: xoxb- (bot), xoxp- (user), xoxa-, xoxo-, xoxs-, xoxr-
-    (re.compile(r"\bxox[abposr]-[A-Za-z0-9\-]{8,}"), MARK),
+    (re.compile(r"\bxox[abposr]-[A-Za-z0-9\-]{8,}"), MARK, ("xox",)),
     # Vercel AI Gateway keys
-    (re.compile(r"\bvck_[A-Za-z0-9_\-]{16,}"), MARK),
+    (re.compile(r"\bvck_[A-Za-z0-9_\-]{16,}"), MARK, ("vck_",)),
     # Google API keys
-    (re.compile(r"\bAIza[0-9A-Za-z_\-]{30,}"), MARK),
+    (re.compile(r"\bAIza[0-9A-Za-z_\-]{30,}"), MARK, ("aiza",)),
     # JWTs: three base64url segments, the first carrying the {"alg"... header (eyJ...)
-    (re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}"), MARK),
+    (re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}"), MARK, ("eyj",)),
 ]
 
 
@@ -154,7 +180,9 @@ def proxy_passwords() -> list[str]:
 
 def redact(text: str, extra: tuple[str, ...] | list[str] = ()) -> str:
     """`text` with configured key values, the passwords of the proxies in use,
-    `extra` values, URL credentials and token shapes scrubbed."""
+    `extra` values, URL credentials and token shapes scrubbed. Only the first
+    MAX_SCAN characters are looked at and returned; a caller that cuts its
+    result to a few hundred characters passes scan_for(limit) characters in."""
     if not text:
         return text
     text = text[:MAX_SCAN]
@@ -169,7 +197,13 @@ def redact(text: str, extra: tuple[str, ...] | list[str] = ()) -> str:
             text = text.replace(value, MARK)
     if "://" in text:
         text = _TOKEN.sub(_scrub_url_credentials, text)
-    for pattern, repl in _PATTERNS:
+    # One lowercase copy for the skip tests, not one per pattern. Taken before
+    # the passes below: they only replace text with MARK or a captured prefix,
+    # so a literal that is gone was never there to match.
+    low = text.lower()
+    for pattern, repl, needs in _PATTERNS:
+        if not any(word in low for word in needs):
+            continue
         text = pattern.sub(repl, text)
     return text
 
@@ -341,5 +375,5 @@ def error_text(exc: BaseException, limit: int = 300) -> str:
     text = detail if name == "ProviderError" and detail else f"{name}: {detail}" if detail else name
     if host and host not in detail:
         text += f" ({host})"
-    text = _URL.sub(_url_origin, redact(text))
+    text = _URL.sub(_url_origin, redact(text[: scan_for(limit)]))
     return " ".join(text.split())[:limit]
