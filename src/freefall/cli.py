@@ -45,6 +45,7 @@ def _config_from_args(args) -> Config:
         "stt_language": getattr(args, "stt_language", None),
         "runs_dir": getattr(args, "runs_dir", None),
         "pointer": getattr(args, "pointer", None),
+        "capture_backend": getattr(args, "capture_backend", None),
     }
     cfg = load_config(getattr(args, "config", None), overrides)
     from .audio.stt import normalize_language
@@ -756,7 +757,7 @@ async def _run_async(args, cfg: Config) -> int:
 
     try:
         display = pick_display(cfg.display)
-        backend = make_backend(args.capture_backend, cfg.exclude_bundle_ids)
+        backend = make_backend(cfg.capture_backend, cfg.exclude_bundle_ids)
     except Exception as exc:
         out(f"capture unavailable: {exc}")
         tele.close()
@@ -1176,7 +1177,7 @@ def cmd_bench(args) -> int:
     cfg = _config_from_args(args)
     try:
         display = pick_display(cfg.display)
-        backend = make_backend(args.capture_backend, cfg.exclude_bundle_ids)
+        backend = make_backend(cfg.capture_backend, cfg.exclude_bundle_ids)
     except Exception as exc:
         print(f"capture unavailable: {exc}", file=sys.stderr)
         return 2
@@ -1269,7 +1270,12 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument(
             "--exclude-app", action="append", metavar="BUNDLE_ID", help="hide an app from capture (macOS only)"
         )
-        sp.add_argument("--capture-backend", default="auto", choices=["auto", "sck", "mss"])
+        sp.add_argument(
+            "--capture-backend",
+            default=None,
+            choices=["auto", "sck", "mss"],
+            help="auto (default), sck or mss; same setting as capture_backend in the config",
+        )
 
     r = sub.add_parser("run", help="run the agent loop")
     common(r)

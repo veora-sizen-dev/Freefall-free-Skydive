@@ -54,13 +54,6 @@ DEFAULT_BASE_URLS: dict[str, str] = {
     "whisper-local": "http://127.0.0.1:8178/v1",
 }
 
-FREEFALL_ENVS = {
-    "FREEFALL_POINTER": "pointer",
-    "FREEFALL_DEXTER_URL": "dexter_url",
-    "FREEFALL_POINTER_GUARD_BOX": "pointer_guard_box",
-    "FREEFALL_DEXTER_ALLOW_CLEARTEXT": "dexter_allow_cleartext",
-}
-
 CWD_CONFIG = Path("freefall.toml")
 CONFIG_PATHS = [
     Path.home() / ".config" / "freefall" / "config.toml",
@@ -190,6 +183,10 @@ class Config:
     ring_size: int = 8
     display: int = 0  # 0 = display under the cursor, else CGDirectDisplayID index (1-based)
     exclude_bundle_ids: list[str] = field(default_factory=list)
+    # Which capture backend `run` and `bench capture` use: auto (ScreenCaptureKit
+    # on macOS, mss elsewhere) | sck | mss. --capture-backend, this key and
+    # FREEFALL_CAPTURE_BACKEND are the same setting.
+    capture_backend: str = "auto"
 
     # brain
     # 0: the mode's default, DRIVE_MAX_TURNS in Drive (and a live terminal
@@ -403,6 +400,10 @@ def _apply(cfg: Config, data: dict[str, Any]) -> None:
                     cfg.set_key_env(vendor, env_name)
             else:
                 cfg.base_urls.update(value)
+        elif key == "exclude_app":
+            # The flag's name for exclude_bundle_ids. Until now the file ignored
+            # it in silence: `exclude_app = ["com.apple.Mail"]` did nothing.
+            cfg.exclude_bundle_ids = _checked("exclude_bundle_ids", cfg.exclude_bundle_ids, value)
         elif key == "ollama":
             cfg.ollama.update(_checked_ollama(value))
         elif key in names:
@@ -455,10 +456,14 @@ def _untrusted(data: dict[str, Any]) -> dict[str, Any]:
 def _only_adds_exclusions(cfg: Config, data: dict[str, Any]) -> dict[str, Any]:
     """A working-directory config may hide more apps from capture, never fewer:
     its exclude_bundle_ids joins the trusted list instead of replacing it (an
-    empty list would otherwise show a password manager in frames again)."""
+    empty list would otherwise show a password manager in frames again).
+
+    `exclude_app` is the name the flag uses, so it is the name people write in
+    the file too; it goes through the same join, or a cloned repo could use it
+    to replace the trusted list."""
     out = {}
     for key, value in data.items():
-        if str(key).replace("-", "_") == "exclude_bundle_ids":
+        if str(key).replace("-", "_") in ("exclude_bundle_ids", "exclude_app"):
             trusted = cfg.exclude_bundle_ids
             more = _checked("exclude_bundle_ids", trusted, value)
             value = trusted + [b for b in more if b not in trusted]
@@ -486,9 +491,6 @@ def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None
         raw = os.environ.get(env)
         if raw is not None and not isinstance(getattr(cfg, f.name), dict):
             setattr(cfg, f.name, _coerce(getattr(cfg, f.name), raw, env))
-    for env, name in FREEFALL_ENVS.items():
-        if os.environ.get(env):
-            setattr(cfg, name, _coerce(getattr(cfg, name), os.environ[env], env))
     if overrides:
         _apply(cfg, {k: v for k, v in overrides.items() if v is not None})
     # Path("") is the current directory. Only store notes, tasks or logs
@@ -515,6 +517,44 @@ def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None
             f"stt_early must be auto, on or off, not {cfg.stt_early!r} (check FREEFALL_STT_EARLY or the config file)"
         )
     cfg.stt_early = early
+    # The four below have a documented set of values or a documented range and
+    # were never checked, so a typo silently changed what the brain does:
+    # risk_threshold = 2 asks for nothing, risk_check = "off " is not "off".
+    backend = str(cfg.capture_backend or "auto").strip().lower()
+    if backend not in ("auto", "sck", "mss"):
+        raise ConfigError(
+            f"capture_backend must be auto, sck or mss, not {cfg.capture_backend!r} "
+            "(check --capture-backend, FREEFALL_CAPTURE_BACKEND or the config file)"
+        )
+    cfg.capture_backend = backend
+    space = str(cfg.coordinate_space or "auto").strip().lower()
+    if space not in ("auto", "pixels", "norm1000"):
+        raise ConfigError(
+            f"coordinate_space must be auto, pixels or norm1000, not {cfg.coordinate_space!r} "
+            "(check FREEFALL_COORDINATE_SPACE or the config file)"
+        )
+    cfg.coordinate_space = space
+    risk_check = str(cfg.risk_check or "").strip().lower()
+    if risk_check not in ("mutating", "off"):
+        raise ConfigError(
+            f"risk_check must be mutating or off, not {cfg.risk_check!r} (check FREEFALL_RISK_CHECK or the config file)"
+        )
+    cfg.risk_check = risk_check
+    if not 0.0 <= cfg.risk_threshold <= 1.0:
+        raise ConfigError(
+            f"risk_threshold must be between 0 and 1, not {cfg.risk_threshold!r}: at or above it a risky action "
+            "asks first, so 2 asks for nothing and -1 asks for everything "
+            "(check FREEFALL_RISK_THRESHOLD or the config file)"
+        )
+    if not 1 <= cfg.jpeg_quality <= 100:
+        raise ConfigError(
+            f"jpeg_quality must be between 1 and 100, not {cfg.jpeg_quality!r} "
+            "(check FREEFALL_JPEG_QUALITY or the config file)"
+        )
+    if cfg.max_edge < 1:
+        raise ConfigError(
+            f"max_edge must be at least 1, not {cfg.max_edge!r} (check FREEFALL_MAX_EDGE or the config file)"
+        )
     return cfg
 
 
