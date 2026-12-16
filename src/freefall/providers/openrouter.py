@@ -19,8 +19,10 @@ class OpenRouterProvider(OpenAICompatibleProvider):
         h["x-title"] = "Freefall"
         return h
 
-    def payload(self, messages: list[Message], images: Sequence[Frame], max_tokens: int) -> dict:
-        p = super().payload(messages, images, max_tokens)
+    def payload(
+        self, messages: list[Message], images: Sequence[Frame], max_tokens: int, reasoning_effort: str | None = None
+    ) -> dict:
+        p = super().payload(messages, images, max_tokens, reasoning_effort)
         # Keep latency low: no reasoning tokens unless the model requires them.
         p["reasoning"] = {"enabled": False}
         p["usage"] = {"include": True}

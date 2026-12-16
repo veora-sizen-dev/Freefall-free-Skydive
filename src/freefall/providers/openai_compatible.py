@@ -75,9 +75,22 @@ class OpenAICompatibleProvider:
             h["authorization"] = f"Bearer {self._key}"
         return h
 
-    def payload(self, messages: list[Message], images: Sequence[Frame], max_tokens: int) -> dict:
+    def payload(
+        self, messages: list[Message], images: Sequence[Frame], max_tokens: int, reasoning_effort: str | None = None
+    ) -> dict:
         p = build_payload(self.model, messages, images, max_tokens)
-        if self.think_off:
+        # Precedence: explicit per-call effort (adaptive reasoning) wins;
+        # otherwise Ollama think-off wins over the instance config effort
+        # (unchanged); otherwise the configured effort goes out.
+        if reasoning_effort is not None:
+            effort = reasoning_effort.strip()
+            if effort:
+                p["reasoning_effort"] = effort
+                if self.think_off:
+                    p["think"] = effort != "none"
+            elif self.think_off:
+                p.update(OLLAMA_THINK_OFF)
+        elif self.think_off:
             p.update(OLLAMA_THINK_OFF)
         elif self.reasoning_effort:
             p["reasoning_effort"] = self.reasoning_effort
@@ -90,6 +103,7 @@ class OpenAICompatibleProvider:
         images: Sequence[Frame] = (),
         tools: Sequence[ToolSpec] = (),
         max_tokens: int = 800,
+        reasoning_effort: str | None = None,
     ) -> AsyncIterator[str]:
         if not self.base_url:
             raise ProviderError(f"no base URL for {self.vendor}")
@@ -97,7 +111,7 @@ class OpenAICompatibleProvider:
         async for ev in sse_json(
             f"{self.base_url}/chat/completions",
             headers=self.headers(),
-            payload=self.payload(messages, images, max_tokens),
+            payload=self.payload(messages, images, max_tokens, reasoning_effort),
             timing=self.timing,
             base_url=self.base_url,
         ):

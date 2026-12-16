@@ -52,6 +52,9 @@ DEFAULT_BASE_URLS: dict[str, str] = {
     # Local Whisper server for speech-to-text (README: Voice that stays on your Mac). Loopback only:
     # audio/stt.py refuses any other host.
     "whisper-local": "http://127.0.0.1:8178/v1",
+    # Generic loopback typed-decision servers (decide/http_decider.py):
+    # Laya's Jev-shaped /v1/systemone server is the motivating example.
+    "http": "http://127.0.0.1:8199/v1",
 }
 
 FREEFALL_ENVS = {
@@ -115,6 +118,8 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         # Sent as-is to OpenAI-compatible servers: on a paid endpoint a higher
         # effort bills more reasoning tokens, so a cloned repo may not raise it.
         "reasoning_effort",
+        "adaptive_reasoning",
+        "reasoning_effort_high",
     }
 )
 
@@ -275,6 +280,12 @@ class Config:
     # "none" to turn thinking off on a server that thinks by default. "" =
     # not sent. OpenRouter, DeepSeek and Vercel never send it.
     reasoning_effort: str = ""
+    # Adaptive reasoning (#1461 follow-up): when on, planner turns run at
+    # `reasoning_effort` (default "none" when unset) and escalate to
+    # `reasoning_effort_high` for turns the deterministic risk words or the
+    # previous turn's gate verdict flag. Off (default): unchanged behavior.
+    adaptive_reasoning: bool = False
+    reasoning_effort_high: str = "medium"
 
     # storage
     runs_dir: str = "runs"

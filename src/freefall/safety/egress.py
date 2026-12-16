@@ -33,7 +33,7 @@ OFFLINE_DECIDERS = frozenset({"local", "heuristic", "none", "fake"})
 OFFLINE_PROVIDERS = frozenset({"fake"})
 # Vendors that talk to a server the user runs: local only when its configured
 # address is loopback (Config.base_url, which the user config sets).
-SELF_HOSTED = frozenset({"openai-compatible", "ollama", "lmstudio", "vllm", "nemotron"})
+SELF_HOSTED = frozenset({"openai-compatible", "ollama", "lmstudio", "vllm", "nemotron", "http"})
 
 
 def _loopback_server(cfg: Config, vendor: str) -> bool:
@@ -43,6 +43,8 @@ def _loopback_server(cfg: Config, vendor: str) -> bool:
         return False
     if not url and vendor == "nemotron":
         url = "http://127.0.0.1:8000/v1"  # decide/nemotron.py's default
+    if not url and vendor == "http":
+        url = "http://127.0.0.1:8199/v1"  # decide/http_decider.py's default
     return _is_loopback(urlsplit(url).hostname)
 
 

@@ -212,6 +212,15 @@ class BrainConfig:
     # the system, reach another app or copy the whole screen. Refused here
     # like Background's, with the rest of that turn.
     private_drive: bool = False
+    # Adaptive reasoning (#1461): when on, planner turns run at
+    # `reasoning_effort` ("none" when unset: measured ~150x faster TTFT on
+    # local Qwen/oMLX) and escalate to `reasoning_effort_high` when the
+    # deterministic risk words flag the task or the previous turn's gate
+    # verdict was confirm/deny. Providers that cannot honour a per-call
+    # effort ignore it. Off (default): today's fixed-effort behavior.
+    adaptive_reasoning: bool = False
+    reasoning_effort: str = ""
+    reasoning_effort_high: str = "medium"
 
 
 # macOS chords loginwindow handles even when posted to one app's process
@@ -357,6 +366,22 @@ class CommandSink(Protocol):
 
     async def execute(self, cmd: Command, frame: Frame | None) -> ExecResult: ...
     def release_all(self) -> list[OSEvent]: ...
+
+
+def _stream_with_effort(provider, messages, images, max_tokens, effort):
+    """provider.stream honoring a per-call reasoning effort when supported.
+
+    Signature-checked so existing providers (and test fakes) keep working
+    unchanged; only adapters accepting `reasoning_effort` receive it."""
+    import inspect
+
+    try:
+        params = inspect.signature(provider.stream).parameters
+    except (TypeError, ValueError):
+        params = {}
+    if effort and "reasoning_effort" in params:
+        return provider.stream(messages, images=images, max_tokens=max_tokens, reasoning_effort=effort)
+    return provider.stream(messages, images=images, max_tokens=max_tokens)
 
 
 class Brain:
@@ -1671,6 +1696,28 @@ class Brain:
             or (self.frame_ready and frame is not None and not self.frame_ready(frame))
         )
 
+    def _turn_reasoning_effort(self, task_text: str) -> str:
+        """Effort for this turn under adaptive reasoning (#1461).
+
+        Deterministic router first (offline risk words on the task), then
+        the previous turn's gate verdict: a confirm/deny last turn means
+        this turn is handling something consequential, so it thinks harder.
+        Returns "" when adaptive reasoning is off (provider default)."""
+        if not self.cfg.adaptive_reasoning:
+            return ""
+        base = (self.cfg.reasoning_effort or "none").strip()
+        high = (self.cfg.reasoning_effort_high or "medium").strip()
+        from ..decide.local import risky
+
+        escalate = risky(task_text)
+        if not escalate:
+            for t in reversed(self.timings):
+                verdict = t.extra.get("verdict")
+                if verdict in ("confirm", "deny"):
+                    escalate = True
+                break
+        return high if escalate else base
+
     async def _turn(self, turn: int) -> tuple[int, bool]:
         """Run one planner turn. Returns (#commands, stopped_early)."""
         frames = self.ring.latest(self.cfg.frames_per_turn)
@@ -1790,7 +1837,9 @@ class Brain:
         replan = self.cfg.replan_check if self.cfg.replan_check is not None else not self.cfg.dry_run
         if replan and not self.cfg.guide:
             replan_task = asyncio.create_task(self._replan_watch(request_t))
-        stream = self.provider.stream(messages, images=images, max_tokens=self.cfg.max_tokens)
+        effort = self._turn_reasoning_effort(self.task or "")
+        self._log("turn_reasoning", turn=turn, effort=effort or "default")
+        stream = _stream_with_effort(self.provider, messages, images, self.cfg.max_tokens, effort)
         line_start: float | None = None
         stopped = False
         text_parts: list[str] = []
