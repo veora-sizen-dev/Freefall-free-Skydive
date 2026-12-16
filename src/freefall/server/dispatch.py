@@ -610,7 +610,7 @@ class SessionBrain(Brain):
     async def report_updates(self):
         """Re-send clocks that gained app response or feedback since."""
         for t in self.timings:
-            if t.app_response_t is not None and t.extra.get("reported") != (
+            if "cmd_id" in t.extra and t.app_response_t is not None and t.extra.get("reported") != (
                 t.app_response_t,
                 t.feedback_t,
             ):
