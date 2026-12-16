@@ -117,6 +117,11 @@ class Provider(Protocol):
         images: Sequence[Frame] = (),
         tools: Sequence[ToolSpec] = (),
         max_tokens: int = 800,
+        reasoning_effort: str | None = None,
     ) -> AsyncIterator[str]:
-        """Yield text deltas. Implemented as `async def ... yield`."""
+        """Yield text deltas. Implemented as `async def ... yield`.
+
+        `reasoning_effort` is an optional per-call override (adaptive
+        reasoning, brain/loop.py): providers that cannot honour it ignore
+        it; the brain only passes it to adapters whose signature accepts it."""
         ...

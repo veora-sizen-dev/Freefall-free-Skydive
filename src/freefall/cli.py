@@ -68,6 +68,7 @@ def _key_vendor(spec: str) -> str | None:
         "none",
         "fake",
         "nemotron",
+        "http",
         "ollama",
         "lmstudio",
         "vllm",
@@ -831,6 +832,9 @@ async def _run_async(args, cfg: Config) -> int:
             language=cfg.stt_language,
             dry_run=not live,
             show_events=not args.quiet,
+            adaptive_reasoning=getattr(cfg, "adaptive_reasoning", False),
+            reasoning_effort=getattr(cfg, "reasoning_effort", ""),
+            reasoning_effort_high=getattr(cfg, "reasoning_effort_high", "medium"),
         ),
     )
 
