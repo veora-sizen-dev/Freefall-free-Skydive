@@ -339,6 +339,8 @@ Tools:
 
 Run `freefall serve` with the app connected and the MCP server drives the app through the same brain. With no app connected, it captures the screen itself and runs in dry-run only.
 
+See [ZCode, Pi, OpenClaw and OpenCode setup](MCP-CLIENTS.md) for tested stdio and HTTP configurations.
+
 ## Use any model
 
 | Provider string | Uses |
